@@ -59,9 +59,13 @@ Sans clé, ces deux producteurs s'arrêtent avec un message explicite (code de s
 ### Arrêter
 
 ```bash
-docker compose down       # arrête tout, garde les données et les points de reprise
-docker compose down -v    # arrête tout et supprime les volumes (tout sera retéléchargé et réingéré)
+docker compose --profile api --profile test down      # arrête tout, garde les données et les points de reprise
+docker compose --profile api --profile test down -v   # arrête tout et supprime les volumes (tout sera retéléchargé et réingéré)
 ```
+
+Les options `--profile` sont nécessaires : sans elles, `down` ignore les producteurs API
+(`producer-eits-stream` continue de tourner) et `down -v` échoue avec « Resource is still in
+use » sur le volume `census_data` et le réseau `census-net`.
 
 Après un `down` sans `-v`, un nouveau `up` ne renvoie pas ce qui a déjà été ingéré : les
 producteurs fichiers voient que tout est déjà envoyé et s'arrêtent tout de suite.
