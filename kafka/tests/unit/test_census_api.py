@@ -134,14 +134,16 @@ def test_acs_publishes_renamed_fields_and_saves_raw(tmp_path, fake_kafka, ingest
 EITS_CFG = {
     "topic": "census.eits.indicators",
     "time": "from 2024",
-    "fields": ["cell_value", "data_type_code", "time_slot_id", "error_data", "category_code", "seasonally_adj"],
+    "fields": ["cell_value", "error_data", "geo_level_code", "category_code", "data_type_code", "seasonally_adj",
+               "time_slot_id"],
     "datasets": {"marts": "Advance Monthly Retail Trade"},
 }
-EITS_HEADER = ["cell_value", "data_type_code", "time_slot_id", "error_data", "category_code", "seasonally_adj", "time"]
+EITS_HEADER = ["cell_value", "error_data", "geo_level_code", "category_code", "data_type_code", "seasonally_adj",
+               "time_slot_id", "time"]
 
 
-def eits(values):
-    return [EITS_HEADER] + [[v, "SM", "0", "no", "44X72", "yes", t] for t, v in values]
+def eits(values, geo="US"):
+    return [EITS_HEADER] + [[v, "no", geo, "44X72", "SM", "yes", "0", t] for t, v in values]
 
 
 def test_eits_publishes_only_new_and_revised_observations(tmp_path, fake_kafka, ingestion):
@@ -159,8 +161,39 @@ def test_eits_publishes_only_new_and_revised_observations(tmp_path, fake_kafka, 
     values = fake_kafka.values("census.eits.indicators")
     assert [v["event_type"] for v in values] == ["new_observation", "new_observation", "revision", "new_observation"]
     assert values[2]["data"]["cell_value"] == "707"
-    assert fake_kafka.on("census.eits.indicators")[2].key() == b"marts|44X72|SM|yes|0|2024-02"
+    assert fake_kafka.on("census.eits.indicators")[2].key() == b"marts|US|44X72|SM|yes|0|2024-02"
     assert len(list((tmp_path / "raw/marts").glob("*.json"))) >= 1   # brut sauvé seulement si changement
+
+
+def test_eits_regional_series_are_not_mistaken_for_revisions(tmp_path, fake_kafka, ingestion):
+    """resconst publie le total US et 4 régions pour la même période : 5 séries distinctes,
+    et une 2e interrogation identique ne doit RIEN republier (bug corrigé)."""
+    rows = [EITS_HEADER] + [[v, "no", geo, "APERMITS", "TOTAL", "yes", "0", "2024-01"]
+                            for geo, v in [("US", "1500"), ("NO", "120"), ("MW", "200"), ("SO", "800"), ("WE", "380")]]
+    c, _ = client(FakeResponse(200, rows), FakeResponse(200, rows))
+    store = CheckpointStore(tmp_path / "s.json")
+    cfg = {**EITS_CFG, "datasets": {"resconst": "New Residential Construction"}}
+    assert poll_eits_once(cfg, c, ingestion, store) == {"resconst": 5}
+    assert poll_eits_once(cfg, c, ingestion, store) == {"resconst": 0}
+    keys = {m.key() for m in fake_kafka.on("census.eits.indicators")}
+    assert len(keys) == 5 and b"resconst|MW|APERMITS|TOTAL|yes|0|2024-01" in keys
+
+
+def test_eits_dataset_specific_params_are_sent(tmp_path, ingestion):
+    rows = [EITS_HEADER + ["us"], ["1077", "no", "US", "NAICS55", "BA_HBA", "no", "0", "2025-01", "1"]]
+    c, session = client(FakeResponse(200, rows))
+    cfg = {**EITS_CFG, "datasets": {"bfs": {"label": "Business Formation Statistics", "params": {"for": "us:*"}}}}
+    assert poll_eits_once(cfg, c, ingestion, CheckpointStore(tmp_path / "s.json")) == {"bfs": 1}
+    assert session.calls[0][1]["for"] == "us:*"
+    assert session.calls[0][1]["get"].split(",")[2] == "geo_level_code"
+
+
+def test_eits_ambiguous_keys_are_reported(tmp_path, fake_kafka, ingestion):
+    rows = eits([("2024-01", "700")]) + eits([("2024-01", "999")])[1:]   # même clé, deux valeurs
+    c, _ = client(FakeResponse(200, rows))
+    poll_eits_once(EITS_CFG, c, ingestion, CheckpointStore(tmp_path / "s.json"))
+    events = fake_kafka.values("census.ingestion.events")
+    assert events[0]["event"] == "ambiguous_series_key" and events[0]["duplicates"] == 1
 
 
 def test_eits_dataset_error_does_not_stop_the_stream(tmp_path, fake_kafka, ingestion):

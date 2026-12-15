@@ -65,18 +65,20 @@ class IngestionProducer:
     * publie les rejets dans la DLQ et les événements de cycle de vie.
     """
 
-    def __init__(self, producer: Any, source: str):
+    def __init__(self, producer: Any, source: str, *, dlq_topic: str = DLQ_TOPIC, events_topic: str = EVENTS_TOPIC):
         self._producer = producer
         self.source = source
+        self.dlq_topic = dlq_topic
+        self.events_topic = events_topic
         self.tracker = DeliveryTracker()
         self.sent = 0
         self.dlq_count = 0
 
     @classmethod
-    def create(cls, bootstrap_servers: str, client_id: str, source: str) -> "IngestionProducer":
+    def create(cls, bootstrap_servers: str, client_id: str, source: str, **topics: str) -> "IngestionProducer":
         from confluent_kafka import Producer  # import tardif : les tests unitaires n'en ont pas besoin
 
-        return cls(Producer(producer_config(bootstrap_servers, f"{client_id}-{source}")), source)
+        return cls(Producer(producer_config(bootstrap_servers, f"{client_id}-{source}")), source, **topics)
 
     # -- envoi ---------------------------------------------------------------------------
     def send(self, topic: str, key: str | None, value: Mapping[str, Any], event_type: str = "record") -> None:
@@ -108,11 +110,11 @@ class IngestionProducer:
             origin=origin,
             event_type="rejected",
         )
-        self.send(DLQ_TOPIC, self.source, envelope, event_type="rejected")
+        self.send(self.dlq_topic, self.source, envelope, event_type="rejected")
 
     def send_event(self, event: str, **payload: Any) -> None:
         value = {"event": event, "source": self.source, "at": utc_now(), **payload}
-        self.send(EVENTS_TOPIC, self.source, value, event_type="lifecycle")
+        self.send(self.events_topic, self.source, value, event_type="lifecycle")
 
     # -- synchronisation ----------------------------------------------------------------
     def flush(self, timeout: float = 120.0) -> None:

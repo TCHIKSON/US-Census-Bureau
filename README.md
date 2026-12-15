@@ -114,7 +114,7 @@ Définis dans [`kafka/config/topics.yaml`](kafka/config/topics.yaml), créés pa
 | `census.popest.county` | 3 | `STATE`+`COUNTY` | **compactée** |
 | `census.cbp.county` | 6 | `fipstate`+`fipscty` | 7 j |
 | `census.acs.county` | 3 | `année:GEOID` | **compactée** |
-| `census.eits.indicators` | 3 | `jeu\|catégorie\|type\|cvs\|créneau\|période` | **compactée** |
+| `census.eits.indicators` | 3 | `jeu\|niveau géo\|catégorie\|type\|cvs\|créneau\|période` | **compactée** |
 | `census.ingestion.events` | 1 | source | 30 j |
 | `census.ingestion.dlq` | 1 | source | 30 j |
 

@@ -93,12 +93,17 @@ eits_stream:
   poll_interval_seconds: 300
   time: "from 2020"
   raw_dir: /data/raw/api/eits
-  fields: [cell_value, data_type_code, time_slot_id, error_data, category_code, seasonally_adj]
-  datasets:
+  # geo_level_code est indispensable : resconst, ressales et hv publient le total US ET les
+  # 4 régions (NO/NE, MW, SO, WE) ; sans lui ces séries seraient indiscernables.
+  # La clé d'une observation = toutes les colonnes renvoyées sauf la valeur (cell_value, error_data).
+  fields: [cell_value, error_data, geo_level_code, category_code, data_type_code, seasonally_adj, time_slot_id]
+  datasets:                        # code: libellé, ou code: {label, params} si l'API exige des paramètres
     marts: "Advance Monthly Retail Trade"
     resconst: "New Residential Construction"
     ressales: "New Home Sales"
-    bfs: "Business Formation Statistics"
+    bfs:
+      label: "Business Formation Statistics"
+      params: {for: "us:*"}        # bfs n'a pas de géographie par défaut : 'for' obligatoire
     vip: "Construction Spending"
     ftd: "International Trade in Goods and Services"
     mtis: "Manufacturing and Trade Inventories and Sales"
