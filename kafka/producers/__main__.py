@@ -113,7 +113,11 @@ def cmd_stats(settings: Settings, args) -> int:
         return EXIT_OK
     print(f"{'TOPIC':<28}{'PART.':>6}{'MESSAGES':>14}   RÉPARTITION")
     for r in rows:
-        print(f"{r['topic']:<28}{r['partitions']:>6}{r['messages']:>14,}   {r['per_partition']}")
+        parts = ["?" if n is None else n for n in r["per_partition"]]
+        print(f"{r['topic']:<28}{r['partitions']:>6}{r['messages']:>14,}   {parts}")
+    if not all(r["complete"] for r in rows):
+        print("\n? = partition indisponible (broker en cours de démarrage ?) : relancer la commande.")
+        return EXIT_ERROR
     return EXIT_OK
 
 

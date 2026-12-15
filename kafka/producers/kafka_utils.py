@@ -242,12 +242,26 @@ def topic_stats(bootstrap_servers: str, prefix: str = "census.") -> list[dict[st
         for name in sorted(metadata.topics):
             if not name.startswith(prefix):
                 continue
-            per_partition = []
-            for pid in sorted(metadata.topics[name].partitions):
-                low, high = consumer.get_watermark_offsets(TopicPartition(name, pid), timeout=10)
-                per_partition.append(high - low)
-            rows.append({"topic": name, "partitions": len(per_partition), "messages": sum(per_partition),
-                         "per_partition": per_partition})
+            per_partition = [_watermark_count(consumer, TopicPartition(name, pid))
+                             for pid in sorted(metadata.topics[name].partitions)]
+            known = [n for n in per_partition if n is not None]
+            rows.append({"topic": name, "partitions": len(per_partition), "messages": sum(known),
+                         "per_partition": per_partition, "complete": len(known) == len(per_partition)})
         return rows
     finally:
         consumer.close()
+
+
+def _watermark_count(consumer: Any, tp: Any, attempts: int = 5) -> int | None:
+    """Messages d'une partition. Juste après un redémarrage du broker, les partitions ne
+    sont pas encore chargées (NOT_LEADER_FOR_PARTITION) : on réessaie quelques secondes."""
+    from confluent_kafka import KafkaException
+
+    for attempt in range(attempts):
+        try:
+            low, high = consumer.get_watermark_offsets(tp, timeout=10)
+            return high - low
+        except KafkaException as exc:
+            log.warning("%s[%d] pas encore disponible (%s), nouvel essai...", tp.topic, tp.partition, exc.args[0].name())
+            time.sleep(2 * (attempt + 1))
+    return None
