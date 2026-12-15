@@ -30,6 +30,18 @@ x-after-setup: &after-setup
   data-init:
     condition: service_completed_successfully
 
+
+# Image et réseau de la contribution HDFS (même réseau que l'ingestion).
+x-hdfs: &hdfs
+  image: census-hdfs:3.4.1
+  build: ./hdfs
+  environment:
+    HADOOP_USER_NAME: hadoop
+    HADOOP_HEAPSIZE_MAX: "256"
+  networks: [census-net]
+  restart: unless-stopped
+  stop_grace_period: 30s
+
 services:
 
   # ---------------------------------------------------------------- Broker Kafka -----
@@ -156,9 +168,107 @@ services:
       kafka-init:
         condition: service_completed_successfully
 
+
+  # ------------------------------------------------------------- Stockage HDFS -----
+  namenode:
+    <<: *hdfs
+    hostname: namenode
+    command: ["namenode"]
+    ports:
+      - "127.0.0.1:${HDFS_HTTP_PORT:-19870}:9870"
+    volumes:
+      - hdfs_namenode:/hadoop/dfs/name
+      - census_data:/data:ro
+    healthcheck:
+      test: ["CMD-SHELL", "hdfs dfsadmin -safemode get >/dev/null 2>&1"]
+      interval: 20s
+      timeout: 15s
+      retries: 10
+      start_period: 30s
+
+  datanode-1:
+    <<: *hdfs
+    hostname: datanode-1
+    command: ["datanode"]
+    depends_on:
+      namenode:
+        condition: service_healthy
+    volumes:
+      - hdfs_datanode_1:/hadoop/dfs/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:9864/jmx >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  datanode-2:
+    <<: *hdfs
+    hostname: datanode-2
+    command: ["datanode"]
+    depends_on:
+      namenode:
+        condition: service_healthy
+    volumes:
+      - hdfs_datanode_2:/hadoop/dfs/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:9864/jmx >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  hdfs-init:
+    <<: *hdfs
+    command: ["client", "/opt/project/scripts/init-datalake.sh"]
+    restart: "no"
+    depends_on:
+      datanode-1:
+        condition: service_healthy
+      datanode-2:
+        condition: service_healthy
+
+  # Copie byte pour byte les originaux de Kevin, puis surveille les fichiers API.
+  hdfs-raw-sync:
+    <<: *hdfs
+    command: ["raw-sync"]
+    environment:
+      HADOOP_USER_NAME: hadoop
+      RAW_DIR: /data/raw
+      RAW_SYNC_STATE: /state/raw-sync.properties
+      RAW_SYNC_INTERVAL_SECONDS: ${HDFS_RAW_SYNC_INTERVAL_SECONDS:-60}
+    volumes:
+      - census_data:/data:ro
+      - hdfs_sync_state:/state
+    depends_on:
+      hdfs-init:
+        condition: service_completed_successfully
+      data-init:
+        condition: service_completed_successfully
+
+  # Consomme les huit topics déclarés dans kafka/config/topics.yaml.
+  hdfs-kafka-sink:
+    <<: *hdfs
+    command: ["kafka-sink"]
+    environment:
+      HADOOP_USER_NAME: hadoop
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_GROUP_ID: ${HDFS_KAFKA_GROUP_ID:-census-hdfs-bronze}
+      KAFKA_TOPICS: ${HDFS_KAFKA_TOPICS:-census.pums.person,census.pums.housing,census.popest.county,census.cbp.county,census.acs.county,census.eits.indicators,census.ingestion.events,census.ingestion.dlq}
+    depends_on:
+      hdfs-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
 volumes:
   census_data:
   kafka_data:
+  hdfs_namenode:
+  hdfs_datanode_1:
+  hdfs_datanode_2:
+  hdfs_sync_state:
 
 networks:
   census-net:
