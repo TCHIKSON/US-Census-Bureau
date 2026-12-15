@@ -22,12 +22,49 @@ docker compose run --rm kafka-init stats      # nombre de messages par topic
 * Interface Kafka : <http://localhost:8085> (topics, messages, consumer groups)
 * Broker depuis l'hôte : `localhost:9094` ; depuis les conteneurs : `kafka:9092`
 
-Producteurs de l'API Census (clé gratuite à mettre dans `.env` :
-<https://api.census.gov/data/key_signup.html>) :
+### Avec les producteurs de l'API Census
+
+1. Demander une clé gratuite sur <https://api.census.gov/data/key_signup.html>, puis la
+   mettre dans `.env` (pas dans `.env.example`, qui est versionné) :
+   `CENSUS_API_KEY=ta_cle`.
+2. Tout démarrer, producteurs API compris :
+
+   ```bash
+   docker compose --profile api up -d
+   ```
+
+3. Suivre les producteurs API (`Ctrl+C` pour quitter les logs, les conteneurs continuent) :
+
+   ```bash
+   docker compose logs -f producer-acs-api producer-eits-stream
+   ```
+
+   * `producer-acs-api` récupère les années 2015 à 2024 (environ 3 200 comtés par an),
+     puis s'arrête de lui-même. C'est normal.
+   * `producer-eits-stream` reste allumé et interroge l'API toutes les 5 minutes
+     (`EITS_POLL_INTERVAL` dans `.env`, par ex. `60` pour une démo). Le premier passage
+     publie l'historique depuis 2020, les suivants seulement les nouvelles valeurs et les
+     révisions.
+
+4. Vérifier que `census.acs.county` et `census.eits.indicators` ne sont plus à 0 :
+
+   ```bash
+   docker compose run --rm kafka-init stats
+   ```
+
+   ou sur <http://localhost:8085>.
+
+Sans clé, ces deux producteurs s'arrêtent avec un message explicite (code de sortie 2).
+
+### Arrêter
 
 ```bash
-docker compose --profile api up -d producer-acs-api producer-eits-stream
+docker compose down       # arrête tout, garde les données et les points de reprise
+docker compose down -v    # arrête tout et supprime les volumes (tout sera retéléchargé et réingéré)
 ```
+
+Après un `down` sans `-v`, un nouveau `up` ne renvoie pas ce qui a déjà été ingéré : les
+producteurs fichiers voient que tout est déjà envoyé et s'arrêtent tout de suite.
 
 ## Ce que fait la partie ingestion
 

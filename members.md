@@ -2,7 +2,7 @@
 
 | Membre | Rôle |
 |---|---|
-| _à compléter_ | Personne 1 — Ingestion des données et Kafka |
-| _à compléter_ | |
-| _à compléter_ | |
-| _à compléter_ | |
+| Kevin TCHIKAYA |  Ingestion des données et Kafka |
+| _à compléter_ | HDFS et Data Lake |
+| _à compléter_ | Cluster Spark et traitements |
+| _à compléter_ | Analytics, Machine Learning et Dashboard|
