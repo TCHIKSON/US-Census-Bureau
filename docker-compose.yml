@@ -1,0 +1,165 @@
+# =====================================================================================
+# Projet Big Data - US Census Bureau
+# Partie ingestion : Kafka (broker KRaft) + récupération des données + producteurs.
+#
+#   docker compose up -d                      # broker, topics, données, producteurs fichiers
+#   docker compose --profile api up -d        # + producteurs API Census (CENSUS_API_KEY requise)
+#   docker compose --profile test run --rm kafka-tests
+#
+# Les autres briques (HDFS, Spark, analytics) se branchent sur le réseau "census-net",
+# lisent Kafka sur kafka:9092 et les fichiers bruts dans le volume "census_data" (/data/raw).
+# =====================================================================================
+name: census-bigdata
+
+x-ingestion: &ingestion
+  build: ./kafka
+  image: census-ingestion:latest
+  env_file:
+    - path: .env
+      required: false
+  environment: &ingestion-env
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    STATE_DIR: /data/state/producers
+  volumes:
+    - census_data:/data
+  networks: [census-net]
+
+x-after-setup: &after-setup
+  kafka-init:
+    condition: service_completed_successfully
+  data-init:
+    condition: service_completed_successfully
+
+services:
+
+  # ---------------------------------------------------------------- Broker Kafka -----
+  kafka:
+    image: apache/kafka:4.3.2
+    hostname: kafka
+    env_file: ./kafka/config/broker.env
+    environment:
+      # Port vu depuis l'hôte, modifiable dans .env si 9094 est déjà occupé.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9094}
+    ports:
+      - "${KAFKA_EXTERNAL_PORT:-9094}:9094"   # accès depuis l'hôte : localhost:9094
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks: [census-net]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 15s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  # Création idempotente des topics (kafka/config/topics.yaml), puis sortie.
+  kafka-init:
+    <<: *ingestion
+    command: ["create-topics"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+
+  # Interface web de supervision : http://localhost:8085
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    ports:
+      - "${KAFKA_UI_PORT:-8085}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: census
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      DYNAMIC_CONFIG_ENABLED: "false"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [census-net]
+    restart: unless-stopped
+
+  # ------------------------------------------------------- Récupération des données -----
+  # Exécute ./init.sh : télécharge les fichiers bruts dans le volume census_data.
+  data-init:
+    <<: *ingestion
+    entrypoint: ["bash", "/opt/init.sh"]
+    command: []
+    environment:
+      DATA_DIR: /data
+      DATA_PROFILE: ${DATA_PROFILE:-small}
+      PUMS_YEARS: ${PUMS_YEARS:-2023}
+      PUMS_STATES: ${PUMS_STATES:-vt de wy}
+      CBP_YEARS: ${CBP_YEARS:-2022}
+    volumes:
+      - census_data:/data
+      - ./init.sh:/opt/init.sh:ro
+    restart: "no"
+
+  # ------------------------------------------------------------------ Producteurs -----
+  # Un conteneur par source : ils tournent en parallèle et redémarrent indépendamment
+  # (reprise automatique au dernier checkpoint grâce à restart: on-failure).
+  producer-pums-person:
+    <<: *ingestion
+    command: ["files", "--source", "pums_person", "--rate", "${PUMS_RATE:-0}"]
+    depends_on: *after-setup
+    restart: on-failure
+
+  producer-pums-housing:
+    <<: *ingestion
+    command: ["files", "--source", "pums_housing", "--rate", "${PUMS_RATE:-0}"]
+    depends_on: *after-setup
+    restart: on-failure
+
+  producer-reference:
+    <<: *ingestion
+    command: ["files", "--source", "popest_county", "--source", "cbp_county"]
+    depends_on: *after-setup
+    restart: on-failure
+
+  # API Census : nécessite CENSUS_API_KEY dans .env  ->  docker compose --profile api up -d
+  producer-acs-api:
+    <<: *ingestion
+    profiles: [api]
+    command: ["acs-api"]
+    environment:
+      <<: *ingestion-env
+      CENSUS_API_KEY: ${CENSUS_API_KEY:-}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure:3
+
+  # Flux "temps réel" : interroge l'API EITS toutes les EITS_POLL_INTERVAL secondes.
+  producer-eits-stream:
+    <<: *ingestion
+    profiles: [api]
+    command: ["eits-stream", "--interval", "${EITS_POLL_INTERVAL:-300}"]
+    environment:
+      <<: *ingestion-env
+      CENSUS_API_KEY: ${CENSUS_API_KEY:-}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure:5
+
+  # --------------------------------------------------------------------------- Tests -----
+  # Tests unitaires + intégration contre le vrai broker : docker compose --profile test run --rm kafka-tests
+  kafka-tests:
+    <<: *ingestion
+    profiles: [test]
+    entrypoint: ["pytest"]
+    command: ["-v"]
+    environment:
+      <<: *ingestion-env
+      RUN_INTEGRATION: "1"
+    volumes: []            # aucun accès au volume de données réel : les tests créent leurs fichiers
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+volumes:
+  census_data:
+  kafka_data:
+
+networks:
+  census-net:
+    name: census-net

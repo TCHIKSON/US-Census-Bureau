@@ -1,0 +1,105 @@
+# Sources d'ingestion lues par les producteurs Kafka.
+# Les chemins sont ceux vus DANS les conteneurs (le dossier ./data est monté sur /data).
+# Les fichiers bruts sont téléchargés par ./init.sh (service docker "data-init").
+
+# ----------------------------------------------------------------------------------
+# 1) Sources fichiers (batch rejoué en flux) : python -m producers files --source <nom>
+# ----------------------------------------------------------------------------------
+file_sources:
+
+  pums_person:
+    topic: census.pums.person
+    dataset: acs/pums/person
+    # csv_pus.zip (national) ou csv_p<état>.zip (profil "small")
+    paths: ["/data/raw/pums/*/*/csv_p*.zip"]
+    format: zip_csv            # CSV lus en flux directement dans le ZIP (pas d'extraction disque)
+    member_pattern: "psam_p*.csv"
+    encoding: utf-8-sig
+    key_fields: [SERIALNO]     # ménage : person et housing d'un même ménage => même partition
+    # Métadonnées extraites du chemin et ajoutées à "origin" (millésime de l'enquête)
+    path_regex: "pums/(?P<survey_year>\\d{4})/(?P<span>[^/]+)/"
+    required_fields: [SERIALNO, STATE]
+    drop_empty: true           # les colonnes vides (très nombreuses en PUMS) ne sont pas envoyées
+
+  pums_housing:
+    topic: census.pums.housing
+    dataset: acs/pums/housing
+    paths: ["/data/raw/pums/*/*/csv_h*.zip"]
+    format: zip_csv
+    member_pattern: "psam_h*.csv"
+    encoding: utf-8-sig
+    key_fields: [SERIALNO]
+    path_regex: "pums/(?P<survey_year>\\d{4})/(?P<span>[^/]+)/"
+    required_fields: [SERIALNO, STATE]
+    drop_empty: true
+
+  popest_county:
+    topic: census.popest.county
+    dataset: popest/counties/totals
+    paths: ["/data/raw/popest/*.csv"]
+    format: csv
+    encoding: latin-1          # le fichier Census contient des noms accentués en Latin-1 (ex. "Doña Ana")
+    key_fields: [STATE, COUNTY]
+    required_fields: [STATE, COUNTY]
+    drop_empty: false
+
+  cbp_county:
+    topic: census.cbp.county
+    dataset: cbp/county
+    paths: ["/data/raw/cbp/*.zip"]
+    format: zip_csv
+    member_pattern: "*.txt"
+    encoding: latin-1
+    key_fields: [fipstate, fipscty]
+    required_fields: [fipstate, fipscty, naics]
+    drop_empty: false
+
+# ----------------------------------------------------------------------------------
+# 2) API Census - ACS 5 ans par comté : python -m producers acs-api
+#    Nécessite CENSUS_API_KEY (gratuite : https://api.census.gov/data/key_signup.html)
+# ----------------------------------------------------------------------------------
+acs_api:
+  topic: census.acs.county
+  dataset: acs/acs5
+  years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+  geography:
+    for: "county:*"
+  raw_dir: /data/raw/api/acs5    # réponses brutes conservées telles que reçues (pour HDFS)
+  variables:                     # code Census -> nom lisible dans le message
+    NAME: name
+    B01003_001E: total_population
+    B01002_001E: median_age
+    B19013_001E: median_household_income
+    B19301_001E: per_capita_income
+    B17001_002E: population_below_poverty
+    B23025_003E: civilian_labor_force
+    B23025_005E: unemployed
+    B25077_001E: median_home_value
+    B25064_001E: median_gross_rent
+    B25003_002E: owner_occupied_units
+    B25003_003E: renter_occupied_units
+    B15003_001E: population_25_plus
+    B15003_022E: bachelors_degree
+    B02001_002E: race_white_alone
+    B02001_003E: race_black_alone
+    B03003_003E: hispanic_or_latino
+
+# ----------------------------------------------------------------------------------
+# 3) Flux temps réel - Economic Indicators Time Series : python -m producers eits-stream
+#    Interrogation périodique ; seules les observations NOUVELLES ou RÉVISÉES sont publiées.
+# ----------------------------------------------------------------------------------
+eits_stream:
+  topic: census.eits.indicators
+  poll_interval_seconds: 300
+  time: "from 2020"
+  raw_dir: /data/raw/api/eits
+  fields: [cell_value, data_type_code, time_slot_id, error_data, category_code, seasonally_adj]
+  datasets:
+    marts: "Advance Monthly Retail Trade"
+    resconst: "New Residential Construction"
+    ressales: "New Home Sales"
+    bfs: "Business Formation Statistics"
+    vip: "Construction Spending"
+    ftd: "International Trade in Goods and Services"
+    mtis: "Manufacturing and Trade Inventories and Sales"
+    hv: "Housing Vacancies and Homeownership"

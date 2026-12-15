@@ -1,0 +1,4 @@
+confluent-kafka==2.16.2
+requests==2.34.2
+PyYAML==6.0.5
+pytest==9.2.0

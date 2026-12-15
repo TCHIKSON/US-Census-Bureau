@@ -1,0 +1,7 @@
+# Scripts shell exécutés dans des conteneurs Linux : toujours en LF (même cloné sous Windows)
+*.sh text eol=lf
+*.env text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf

@@ -1,0 +1,65 @@
+# Déclaration des topics Kafka du projet (source unique de vérité).
+# Appliqué par : python -m producers create-topics   (service docker "kafka-init")
+# La commande est idempotente : un topic existant est conservé, et ses partitions
+# sont augmentées si la valeur ci-dessous est plus grande.
+#
+# Convention de nommage : census.<famille>.<entité>
+# Toutes les valeurs de messages sont du JSON UTF-8 (enveloppe décrite dans le README).
+
+defaults:
+  partitions: 3
+  replication_factor: 1          # un seul broker en dev ; passer à 3 en cluster réel
+  config:
+    retention.ms: "604800000"    # 7 jours
+    compression.type: producer   # on garde la compression zstd choisie par les producteurs
+
+topics:
+  # ---- Microdonnées ACS PUMS (fichiers volumineux, > 2 Go) ---------------------------
+  - name: census.pums.person
+    description: "Une ligne = une personne enquêtée (ACS PUMS). Clé = SERIALNO (ménage)."
+    partitions: 12               # topic le plus volumineux : plus de parallélisme pour Spark
+    config:
+      retention.bytes: "2147483648"   # 2 Go max par partition
+
+  - name: census.pums.housing
+    description: "Une ligne = un logement / ménage (ACS PUMS). Clé = SERIALNO."
+    partitions: 12               # même nombre que person : même SERIALNO => même n° de partition
+    config:
+      retention.bytes: "2147483648"
+
+  # ---- Données de référence (petits volumes, clé = entité géographique) ---------------
+  - name: census.popest.county
+    description: "Estimations de population annuelles par comté. Clé = STATE+COUNTY."
+    partitions: 3
+    config:
+      cleanup.policy: compact     # on ne garde que la dernière version par comté
+
+  - name: census.cbp.county
+    description: "County Business Patterns : établissements, emploi, masse salariale par comté et code NAICS."
+    partitions: 6
+
+  - name: census.acs.county
+    description: "Indicateurs ACS 5 ans par comté via l'API Census. Clé = année:FIPS."
+    partitions: 3
+    config:
+      cleanup.policy: compact
+
+  # ---- Flux "temps réel" -----------------------------------------------------------
+  - name: census.eits.indicators
+    description: "Indicateurs économiques (Economic Indicators Time Series) interrogés en continu. Clé = série+période."
+    partitions: 3
+    config:
+      cleanup.policy: compact     # une révision écrase la valeur précédente de la même série/période
+
+  # ---- Exploitation -----------------------------------------------------------------
+  - name: census.ingestion.events
+    description: "Événements de cycle de vie de l'ingestion (début/fin de fichier, compteurs, erreurs)."
+    partitions: 1
+    config:
+      retention.ms: "2592000000"  # 30 jours
+
+  - name: census.ingestion.dlq
+    description: "Dead Letter Queue : enregistrements rejetés (ligne mal formée, clé manquante...)."
+    partitions: 1
+    config:
+      retention.ms: "2592000000"
