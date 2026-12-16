@@ -4,5 +4,5 @@
 |---|---|
 | Kevin TCHIKAYA |  Ingestion des données et Kafka |
 | Kamil SERRAI | HDFS et Data Lake |
-| _à compléter_ | Cluster Spark et traitements |
+| Erwann HILLION | Cluster Spark et traitements |
 | _à compléter_ | Analytics, Machine Learning et Dashboard|
