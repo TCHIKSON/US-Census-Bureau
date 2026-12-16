@@ -5,9 +5,11 @@ HDFS = "hdfs://namenode:9000"
 SILVER = HDFS + "/datalake/silver"
 GOLD = HDFS + "/datalake/gold"
 CHECKPOINTS = HDFS + "/datalake/checkpoints"
-# CSV PUMS extraits des ZIP vers HDFS (voir extract_pums.py). Les jobs lisent ici,
-# pas Kafka : le PUMS est de la donnee historique statique.
+# Sources chargees vers HDFS Bronze (voir extract_sources.py). Les jobs lisent ici,
+# pas Kafka : donnees historiques statiques, un Data Lake batch suffit.
 BRONZE_PUMS = HDFS + "/datalake/bronze/pums"
+BRONZE_POPEST = HDFS + "/datalake/bronze/popest"
+BRONZE_CBP = HDFS + "/datalake/bronze/cbp"
 
 # Enveloppe JSON des messages (voir README ingestion). Le champ data garde les
 # valeurs brutes en texte : une map clef -> texte, le typage se fait ici.

@@ -1,11 +1,11 @@
 """Build compact Gold tables and a reproducible county clustering model for Person 4."""
 
-from pyspark.sql import Window, functions as F
+from pyspark.sql import functions as F
 from pyspark.storagelevel import StorageLevel
 
 from machine_learning.county_clustering import fit_county_model
 
-from common import ENVELOPE, GOLD, HDFS, SILVER, session
+from common import BRONZE_CBP, BRONZE_POPEST, GOLD, SILVER, session
 
 BASE = GOLD + "/analytics"
 EXPORT = BASE + "/export"
@@ -14,23 +14,18 @@ EXPORT = BASE + "/export"
 PERCENTILE_ACCURACY = 1000
 
 
-def topic_records(spark, topic):
-    raw = (spark.read.format("kafka")
-           .option("kafka.bootstrap.servers", "kafka:9092")
-           .option("subscribe", topic)
-           .option("startingOffsets", "earliest")
-           .load())
-    return (raw.select(F.from_json(F.col("value").cast("string"), ENVELOPE).alias("m"))
-            .select("m.event_type", "m.record_id", "m.data")
-            .where(F.col("event_type") == "record"))
+def lire_csv(spark, chemin):
+    # Lecture des sources depuis HDFS Bronze (chargees par extract_sources.py), pas Kafka.
+    return spark.read.option("header", True).option("encoding", "latin1").csv(chemin)
 
 
-def value(*keys):
-    return F.coalesce(*[F.element_at(F.col("data"), key) for key in keys])
+def col_any(df, *noms):
+    presents = [n for n in noms if n in df.columns]
+    return F.coalesce(*[F.col(n) for n in presents]) if presents else F.lit(None)
 
 
-def number(*keys):
-    return F.regexp_replace(value(*keys), ",", "").cast("double")
+def num_any(df, *noms):
+    return F.regexp_replace(col_any(df, *noms), ",", "").cast("double")
 
 
 def save_table(frame, name):
@@ -164,28 +159,28 @@ def build_state_tables(spark):
 
 
 def build_counties(spark):
-    population = (topic_records(spark, "census.popest.county")
-                  .select("data")
-                  .withColumn("state_fips", F.lpad(F.trim(value("STATE", "state")), 2, "0"))
-                  .withColumn("county_fips", F.lpad(F.trim(value("COUNTY", "county")), 3, "0"))
-                  .withColumn("geoid", F.concat("state_fips", "county_fips"))
-                  .withColumn("county_name", value("CTYNAME", "NAME", "name"))
-                  .withColumn("population", number("POPESTIMATE2024", "POPESTIMATE2023", "POPESTIMATE2022"))
-                  .where((F.length("geoid") == 5) & (F.col("county_fips") != "000") &
-                         F.col("population").isNotNull())
-                  .dropDuplicates(["geoid"])
-                  .select("geoid", "state_fips", "county_fips", "county_name", "population"))
+    pop = lire_csv(spark, BRONZE_POPEST)
+    population = (pop.select(
+            F.lpad(F.trim(col_any(pop, "STATE", "state")), 2, "0").alias("state_fips"),
+            F.lpad(F.trim(col_any(pop, "COUNTY", "county")), 3, "0").alias("county_fips"),
+            col_any(pop, "CTYNAME", "NAME", "name").alias("county_name"),
+            num_any(pop, "POPESTIMATE2024", "POPESTIMATE2023", "POPESTIMATE2022").alias("population"))
+        .withColumn("geoid", F.concat("state_fips", "county_fips"))
+        .where((F.length("geoid") == 5) & (F.col("county_fips") != "000") & F.col("population").isNotNull())
+        .dropDuplicates(["geoid"])
+        .select("geoid", "state_fips", "county_fips", "county_name", "population"))
 
-    business_raw = (topic_records(spark, "census.cbp.county").select("data")
-                    .withColumn("state_fips", F.lpad(F.trim(value("fipstate", "FIPSTATE")), 2, "0"))
-                    .withColumn("county_fips", F.lpad(F.trim(value("fipscty", "FIPSCTY")), 3, "0"))
-                    .withColumn("geoid", F.concat("state_fips", "county_fips"))
-                    .withColumn("naics", F.trim(value("naics", "NAICS")))
-                    .withColumn("jobs", number("emp", "EMP"))
-                    .withColumn("establishments", number("est", "ESTAB", "EST"))
-                    .withColumn("payroll_thousand_dollars", number("ap", "PAYANN", "AP"))
-                    .where((F.length("geoid") == 5) & (F.col("county_fips") != "000") &
-                           F.col("naics").isin("------", "00")))
+    cbp = lire_csv(spark, BRONZE_CBP)
+    business_raw = (cbp.select(
+            F.lpad(F.trim(col_any(cbp, "fipstate", "FIPSTATE")), 2, "0").alias("state_fips"),
+            F.lpad(F.trim(col_any(cbp, "fipscty", "FIPSCTY")), 3, "0").alias("county_fips"),
+            F.trim(col_any(cbp, "naics", "NAICS")).alias("naics"),
+            num_any(cbp, "emp", "EMP").alias("jobs"),
+            num_any(cbp, "est", "ESTAB", "EST").alias("establishments"),
+            num_any(cbp, "ap", "PAYANN", "AP").alias("payroll_thousand_dollars"))
+        .withColumn("geoid", F.concat("state_fips", "county_fips"))
+        .where((F.length("geoid") == 5) & (F.col("county_fips") != "000") &
+               F.col("naics").isin("------", "00")))
     business = (business_raw.groupBy("geoid").agg(
         F.sum("jobs").alias("jobs"),
         F.sum("establishments").alias("establishments"),
@@ -202,31 +197,11 @@ def build_counties(spark):
                             F.round(F.col("payroll_thousand_dollars") /
                                     F.when(F.col("jobs") > 0, F.col("jobs")), 2)))
 
-    acs_source = topic_records(spark, "census.acs.county").select("data")
-    acs = (acs_source.withColumn("geoid", F.trim(value("geoid")))
-           .withColumn("acs_year", number("year"))
-           .withColumn("acs_population", number("total_population"))
-           .withColumn("median_household_income_acs", number("median_household_income"))
-           .withColumn("poverty_people", number("population_below_poverty"))
-           .withColumn("poverty_universe", number("poverty_universe"))
-           .withColumn("gini_index", number("gini_index"))
-           .withColumn("uninsured_people", sum([F.coalesce(number(k), F.lit(0.0)) for k in
-                                                  ("uninsured_under_19", "uninsured_19_to_34",
-                                                   "uninsured_35_to_64", "uninsured_65_plus")]))
-           .withColumn("health_insurance_universe", number("health_insurance_universe"))
-           .where(F.col("geoid").rlike("^[0-9]{5}$")))
-    latest = Window.partitionBy("geoid").orderBy(F.col("acs_year").desc_nulls_last())
-    acs = (acs.withColumn("row_number", F.row_number().over(latest)).where("row_number = 1")
-           .drop("row_number")
-           .withColumn("acs_poverty_rate", F.round(F.col("poverty_people") /
-                                                    F.when(F.col("poverty_universe") > 0,
-                                                           F.col("poverty_universe")), 4))
-           .withColumn("acs_uninsured_rate", F.round(F.col("uninsured_people") /
-                                                      F.when(F.col("health_insurance_universe") > 0,
-                                                             F.col("health_insurance_universe")), 4))
-           .select("geoid", "acs_year", "acs_population", "median_household_income_acs",
-                   "acs_poverty_rate", "gini_index", "acs_uninsured_rate"))
-    counties = counties.join(acs, "geoid", "left")
+    # Indicateurs ACS par comte : optionnels (source API hors perimetre batch) -> colonnes a null.
+    for c in ["acs_year", "acs_population", "median_household_income_acs",
+              "acs_poverty_rate", "gini_index", "acs_uninsured_rate"]:
+        counties = counties.withColumn(c, F.lit(None).cast("double"))
+
     save_table(counties.orderBy("geoid"), "counties")
     return counties
 

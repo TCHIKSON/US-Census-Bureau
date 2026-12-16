@@ -24,13 +24,6 @@ x-ingestion: &ingestion
     - census_data:/data
   networks: [census-net]
 
-x-after-setup: &after-setup
-  kafka-init:
-    condition: service_completed_successfully
-  data-init:
-    condition: service_completed_successfully
-
-
 # Image et réseau de la contribution HDFS (même réseau que l'ingestion).
 x-hdfs: &hdfs
   image: census-hdfs:3.4.1
@@ -54,51 +47,6 @@ x-spark: &spark
 
 services:
 
-  # ---------------------------------------------------------------- Broker Kafka -----
-  kafka:
-    image: apache/kafka:4.3.2
-    hostname: kafka
-    env_file: ./kafka/config/broker.env
-    environment:
-      # Port vu depuis l'hôte, modifiable dans .env si 9094 est déjà occupé.
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9094}
-    ports:
-      - "${KAFKA_EXTERNAL_PORT:-9094}:9094"   # accès depuis l'hôte : localhost:9094
-    volumes:
-      - kafka_data:/var/lib/kafka/data
-    networks: [census-net]
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
-      interval: 10s
-      timeout: 15s
-      retries: 12
-      start_period: 20s
-    restart: unless-stopped
-
-  # Création idempotente des topics (kafka/config/topics.yaml), puis sortie.
-  kafka-init:
-    <<: *ingestion
-    command: ["create-topics"]
-    depends_on:
-      kafka:
-        condition: service_healthy
-    restart: "no"
-
-  # Interface web de supervision : http://localhost:8085
-  kafka-ui:
-    image: kafbat/kafka-ui:v1.5.1
-    ports:
-      - "${KAFKA_UI_PORT:-8085}:8080"
-    environment:
-      KAFKA_CLUSTERS_0_NAME: census
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-      DYNAMIC_CONFIG_ENABLED: "false"
-    depends_on:
-      kafka:
-        condition: service_healthy
-    networks: [census-net]
-    restart: unless-stopped
-
   # ------------------------------------------------------- Récupération des données -----
   # Exécute ./init.sh : télécharge les fichiers bruts dans le volume census_data.
   data-init:
@@ -115,69 +63,6 @@ services:
       - census_data:/data
       - ./init.sh:/opt/init.sh:ro
     restart: "no"
-
-  # ------------------------------------------------------------------ Producteurs -----
-  # Un conteneur par source : ils tournent en parallèle et redémarrent indépendamment
-  # (reprise automatique au dernier checkpoint grâce à restart: on-failure).
-  producer-pums-person:
-    <<: *ingestion
-    command: ["files", "--source", "pums_person", "--rate", "${PUMS_RATE:-0}"]
-    depends_on: *after-setup
-    restart: on-failure
-
-  producer-pums-housing:
-    <<: *ingestion
-    command: ["files", "--source", "pums_housing", "--rate", "${PUMS_RATE:-0}"]
-    depends_on: *after-setup
-    restart: on-failure
-
-  producer-reference:
-    <<: *ingestion
-    command: ["files", "--source", "popest_county", "--source", "cbp_county"]
-    depends_on: *after-setup
-    restart: on-failure
-
-  # API Census : nécessite CENSUS_API_KEY dans .env  ->  docker compose --profile api up -d
-  producer-acs-api:
-    <<: *ingestion
-    profiles: [api]
-    command: ["acs-api"]
-    environment:
-      <<: *ingestion-env
-      CENSUS_API_KEY: ${CENSUS_API_KEY:-}
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-    restart: on-failure:3
-
-  # Flux "temps réel" : interroge l'API EITS toutes les EITS_POLL_INTERVAL secondes.
-  producer-eits-stream:
-    <<: *ingestion
-    profiles: [api]
-    command: ["eits-stream", "--interval", "${EITS_POLL_INTERVAL:-300}"]
-    environment:
-      <<: *ingestion-env
-      CENSUS_API_KEY: ${CENSUS_API_KEY:-}
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-    restart: on-failure:5
-
-  # --------------------------------------------------------------------------- Tests -----
-  # Tests unitaires + intégration contre le vrai broker : docker compose --profile test run --rm kafka-tests
-  kafka-tests:
-    <<: *ingestion
-    profiles: [test]
-    entrypoint: ["pytest"]
-    command: ["-v"]
-    environment:
-      <<: *ingestion-env
-      RUN_INTEGRATION: "1"
-    volumes: []            # aucun accès au volume de données réel : les tests créent leurs fichiers
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-
 
   # ------------------------------------------------------------- Stockage HDFS -----
   namenode:
@@ -256,25 +141,9 @@ services:
       data-init:
         condition: service_completed_successfully
 
-  # Consomme les huit topics déclarés dans kafka/config/topics.yaml.
-  hdfs-kafka-sink:
-    <<: *hdfs
-    command: ["kafka-sink"]
-    environment:
-      HADOOP_USER_NAME: hadoop
-      JAVA_TOOL_OPTIONS: "-Xmx256m"
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_GROUP_ID: ${HDFS_KAFKA_GROUP_ID:-census-hdfs-bronze}
-      KAFKA_TOPICS: ${HDFS_KAFKA_TOPICS:-census.pums.person,census.pums.housing,census.popest.county,census.cbp.county,census.acs.county,census.eits.indicators,census.ingestion.events,census.ingestion.dlq}
-    depends_on:
-      hdfs-init:
-        condition: service_completed_successfully
-      kafka-init:
-        condition: service_completed_successfully
-
   # ------------------------------------------------------------- Cluster Spark -----
   # Personne 3 : traitement distribué. Master + 2 Workers sur census-net, branchés
-  # sur Kafka (kafka:9092) et HDFS (hdfs://namenode:9000). Interface : http://localhost:8089
+  # sur HDFS (hdfs://namenode:9000). Interface : http://localhost:8089
   spark-master:
     <<: *spark
     hostname: spark-master
@@ -314,7 +183,7 @@ services:
     profiles: [spark-batch, analytics]
     restart: "no"
     volumes:
-      - census_data:/data:ro          # PUMS bruts (/data/raw), extraits vers HDFS par extract_pums.py
+      - census_data:/data:ro          # sources brutes (/data/raw), chargées vers HDFS par extract_sources.py
     entrypoint: ["bash", "/opt/jobs/run_pipeline.sh"]
     command: []
     depends_on:
@@ -340,8 +209,6 @@ services:
       spark-master:
         condition: service_healthy
       spark-pipeline:
-        condition: service_completed_successfully
-      producer-reference:
         condition: service_completed_successfully
 
   # Dashboard Streamlit : lit exclusivement les exports Gold publiés dans HDFS.
@@ -371,7 +238,6 @@ services:
 
 volumes:
   census_data:
-  kafka_data:
   hdfs_namenode:
   hdfs_datanode_1:
   hdfs_datanode_2:
