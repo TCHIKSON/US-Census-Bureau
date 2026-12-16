@@ -99,7 +99,9 @@ Profils de téléchargement (`DATA_PROFILE` dans `.env`) :
 
 * `small` (par défaut) : PUMS de 3 petits États (VT, DE, WY), ~50 Mo. Pour développer.
 * `full` : PUMS national, **plus de 3 Go zippés** (le seuil Big Data de 2 Go est dépassé
-  avec un seul millésime ; `PUMS_YEARS="2022 2023"` le double).
+  avec un seul millésime ; `PUMS_YEARS=2019 2024` le double : 2015-2019 et 2020-2024, deux
+  périodes sans chevauchement. Éviter deux millésimes consécutifs comme `2022 2023`, qui
+  partagent 4 années de répondants. Millésimes supportés : 2017 à 2024).
 
 `init.sh` est idempotent : il ne retélécharge pas un fichier déjà complet, reprend un
 téléchargement interrompu (`curl -C -`), vérifie les CRC des ZIP avant de les publier, et
