@@ -5,6 +5,9 @@ HDFS = "hdfs://namenode:9000"
 SILVER = HDFS + "/datalake/silver"
 GOLD = HDFS + "/datalake/gold"
 CHECKPOINTS = HDFS + "/datalake/checkpoints"
+# CSV PUMS extraits des ZIP vers HDFS (voir extract_pums.py). Les jobs lisent ici,
+# pas Kafka : le PUMS est de la donnee historique statique.
+BRONZE_PUMS = HDFS + "/datalake/bronze/pums"
 
 # Enveloppe JSON des messages (voir README ingestion). Le champ data garde les
 # valeurs brutes en texte : une map clef -> texte, le typage se fait ici.
@@ -57,3 +60,19 @@ SOURCES = {
     "person": ("census.pums.person", PUMS_PERSON),
     "housing": ("census.pums.housing", PUMS_HOUSING),
 }
+
+
+# Colonne CSV (texte) -> nombre ; vide ou -666666666 (indisponible) -> null.
+def nombre_col(colonne):
+    c = F.col(colonne)
+    return F.when(c.isin("", "-666666666"), F.lit(None)).otherwise(c.cast("double"))
+
+
+# Lit les CSV PUMS depuis HDFS et ne garde que les colonnes typees de la couche Silver.
+def lire_pums_hdfs(spark, source):
+    _, colonnes = SOURCES[source]
+    brut = spark.read.option("header", True).csv(BRONZE_PUMS + "/" + source)
+    cols = []
+    for nom, (cle, typ) in colonnes.items():
+        cols.append((nombre_col(cle) if typ == "num" else F.col(cle)).alias(nom))
+    return brut.select(*cols)

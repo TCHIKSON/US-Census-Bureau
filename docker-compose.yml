@@ -306,39 +306,21 @@ services:
       spark-master:
         condition: service_healthy
 
-  # Streaming temps réel : Kafka -> couche Silver HDFS. docker compose --profile spark up -d
-  spark-silver-person:
-    <<: *spark
-    profiles: [spark]
-    command: ["/opt/spark/bin/spark-submit", "--py-files", "/opt/jobs/common.py",
-              "/opt/jobs/silver_stream.py", "person", "stream"]
-    depends_on:
-      spark-master:
-        condition: service_healthy
-
-  spark-silver-housing:
-    <<: *spark
-    profiles: [spark]
-    command: ["/opt/spark/bin/spark-submit", "--py-files", "/opt/jobs/common.py",
-              "/opt/jobs/silver_stream.py", "housing", "stream"]
-    depends_on:
-      spark-master:
-        condition: service_healthy
-
-  # Pipeline batch en une passe : Silver (person+housing) -> jointure -> agrégats Gold.
+  # Pipeline batch : HDFS (CSV PUMS extraits des ZIP) -> Silver (person+housing)
+  # -> jointure -> agrégats Gold. Lit les fichiers bruts dans HDFS, pas Kafka.
   # docker compose --profile spark-batch run --rm spark-pipeline
   spark-pipeline:
     <<: *spark
     profiles: [spark-batch, analytics]
     restart: "no"
+    volumes:
+      - census_data:/data:ro          # PUMS bruts (/data/raw), extraits vers HDFS par extract_pums.py
     entrypoint: ["bash", "/opt/jobs/run_pipeline.sh"]
     command: []
     depends_on:
       spark-master:
         condition: service_healthy
-      producer-pums-person:
-        condition: service_completed_successfully
-      producer-pums-housing:
+      data-init:
         condition: service_completed_successfully
       hdfs-init:
         condition: service_completed_successfully
