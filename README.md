@@ -59,9 +59,13 @@ Sans clé, ces deux producteurs s'arrêtent avec un message explicite (code de s
 ### Arrêter
 
 ```bash
-docker compose down       # arrête tout, garde les données et les points de reprise
-docker compose down -v    # arrête tout et supprime les volumes (tout sera retéléchargé et réingéré)
+docker compose --profile api --profile test down      # arrête tout, garde les données et les points de reprise
+docker compose --profile api --profile test down -v   # arrête tout et supprime les volumes (tout sera retéléchargé et réingéré)
 ```
+
+Les options `--profile` sont nécessaires : sans elles, `down` ignore les producteurs API
+(`producer-eits-stream` continue de tourner) et `down -v` échoue avec « Resource is still in
+use » sur le volume `census_data` et le réseau `census-net`.
 
 Après un `down` sans `-v`, un nouveau `up` ne renvoie pas ce qui a déjà été ingéré : les
 producteurs fichiers voient que tout est déjà envoyé et s'arrêtent tout de suite.
@@ -95,12 +99,47 @@ Profils de téléchargement (`DATA_PROFILE` dans `.env`) :
 
 * `small` (par défaut) : PUMS de 3 petits États (VT, DE, WY), ~50 Mo. Pour développer.
 * `full` : PUMS national, **plus de 3 Go zippés** (le seuil Big Data de 2 Go est dépassé
-  avec un seul millésime ; `PUMS_YEARS="2022 2023"` le double).
+  avec un seul millésime ; `PUMS_YEARS=2019 2024` le double : 2015-2019 et 2020-2024, deux
+  périodes sans chevauchement. Éviter deux millésimes consécutifs comme `2022 2023`, qui
+  partagent 4 années de répondants. Millésimes supportés : 2017 à 2024).
 
 `init.sh` est idempotent : il ne retélécharge pas un fichier déjà complet, reprend un
 téléchargement interrompu (`curl -C -`), vérifie les CRC des ZIP avant de les publier, et
 écrit un manifeste (`/data/raw/_manifest.tsv` : URL, taille, sha256) plus un marqueur
 `_SUCCESS`.
+
+### Données sur les inégalités sociales
+
+Le sujet d'analyse est couvert à deux niveaux :
+
+* **individuel** (PUMS, une ligne par personne ou par logement) : revenu (`PINCP`), salaire
+  (`WAGP`), ratio de pauvreté (`POVPIP`), origine (`RAC1P`, `HISP`), sexe (`SEX`), âge
+  (`AGEP`), diplôme (`SCHL`), emploi (`ESR`), assurance santé (`HICOV`), handicap (`DIS`) ;
+  côté logement : revenu du ménage (`HINCP`), taux d'effort loyer (`GRPIP`) ou propriétaire
+  (`OCPIP`), statut d'occupation (`TEN`), valeur du bien (`VALP`). Toutes les colonnes sont
+  conservées. Leur signification est dans le dictionnaire PUMS téléchargé par `init.sh`.
+* **par comté, de 2015 à 2024** (`census.acs.county`, 37 variables, liste dans
+  [`sources.yaml`](kafka/config/sources.yaml)) :
+
+  | Thème | Champs du message |
+  |---|---|
+  | Inégalité de revenu | `gini_index` (0 = égalité parfaite, 1 = inégalité maximale) |
+  | Revenu par origine | `median_household_income_white_non_hispanic`, `_white`, `_black`, `_hispanic` |
+  | Pauvreté par origine | `below_poverty_*` / `poverty_universe_*` (`white`, `black`, `hispanic`) pour calculer les taux |
+  | Écart hommes / femmes | `median_earnings_male`, `median_earnings_female` |
+  | Accès à la santé | `uninsured_*` (4 tranches d'âge) / `health_insurance_universe` |
+  | Contexte | population, revenu médian et par habitant, chômage, diplômés, loyers, propriétaires/locataires, composition ethnique |
+
+  Toutes les valeurs arrivent sous forme de **texte** : il faut les convertir côté Spark. Une
+  valeur vide ou négative (`-666666666`) signifie « estimation indisponible ». Par exemple, le
+  revenu médian des ménages noirs manque pour environ 1 200 comtés sur 3 220, où il y a trop
+  peu de ménages noirs dans l'échantillon. Il faut filtrer ces valeurs avant de calculer une
+  moyenne.
+
+Pour ajouter une variable ACS, il suffit de modifier `variables` dans `sources.yaml` (50 au
+maximum), puis de lancer `docker compose --profile api up -d --build producer-acs-api`. Le
+producteur détecte que la liste a changé et republie toutes les années. Comme le topic est
+compacté, les nouveaux messages remplacent les anciens.
 
 ### Topics
 
@@ -114,7 +153,7 @@ Définis dans [`kafka/config/topics.yaml`](kafka/config/topics.yaml), créés pa
 | `census.popest.county` | 3 | `STATE`+`COUNTY` | **compactée** |
 | `census.cbp.county` | 6 | `fipstate`+`fipscty` | 7 j |
 | `census.acs.county` | 3 | `année:GEOID` | **compactée** |
-| `census.eits.indicators` | 3 | `jeu\|catégorie\|type\|cvs\|créneau\|période` | **compactée** |
+| `census.eits.indicators` | 3 | `jeu\|niveau géo\|catégorie\|type\|cvs\|créneau\|période` | **compactée** |
 | `census.ingestion.events` | 1 | source | 30 j |
 | `census.ingestion.dlq` | 1 | source | 30 j |
 

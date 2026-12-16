@@ -136,6 +136,13 @@ Deux routes de lecture sont possibles :
 Dédupliquer d'abord les relectures du sink par `(topic, partition, offset)` ;
 les doublons de producteurs sont identifiables par le `record_id` de Kevin.
 Les archives originales dans `bronze/files` restent disponibles pour le batch.
+
+Lorsqu'une nouvelle liste de variables ACS republie une année, une enveloppe
+peut conserver le même `record_id` avec des champs supplémentaires. Pour
+Silver, conserver la version la plus récente par clé pour l'état courant ;
+au sein d'une partition, l'offset Kafka permet d'ordonner ces versions.
+Bronze conserve leurs octets et les versions des réponses brutes.
+
 Silver, Gold et les checkpoints sont préparés, mais leurs traitements restent
 à développer et tester par les membres responsables.
 

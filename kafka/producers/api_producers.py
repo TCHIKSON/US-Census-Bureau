@@ -24,6 +24,7 @@ from .kafka_utils import IngestionProducer
 log = logging.getLogger(__name__)
 
 GEO_COLUMNS = ("state", "county", "tract", "block group", "place", "us")
+MAX_API_VARIABLES = 50  # limite de l'API Census pour le paramètre get=
 
 
 def _save_raw(raw_dir: str | Path | None, name: str, content: bytes) -> str | None:
@@ -53,14 +54,25 @@ def run_acs_api(
     dataset = cfg.get("dataset", "acs/acs5")
     variables: Mapping[str, str] = cfg["variables"]
     geography: Mapping[str, str] = cfg.get("geography", {"for": "county:*"})
+    if len(variables) > MAX_API_VARIABLES:
+        raise ValueError(
+            f"acs_api : {len(variables)} variables demandées, l'API Census en accepte "
+            f"{MAX_API_VARIABLES} au maximum par requête"
+        )
+    # Signature de la liste : ajouter/retirer une variable republie les années déjà ingérées
+    # (le topic est compacté, les nouveaux messages remplacent les anciens à clé égale).
+    variables_sig = ",".join(variables)
     summary: dict[str, Any] = {"topic": topic, "years_ok": [], "years_failed": {}, "records": 0}
 
     for year in years or cfg["years"]:
         unit = f"acs5:{year}:{geography.get('for')}"
-        if checkpoints.get(unit).get("completed") and not force:
-            log.info("[acs] %s déjà ingéré, ignoré", unit)
-            continue
-        params = {"get": ",".join(variables), **geography}
+        state = checkpoints.get(unit)
+        if state.get("completed") and not force:
+            if state.get("variables") == variables_sig:
+                log.info("[acs] %s déjà ingéré, ignoré", unit)
+                continue
+            log.info("[acs] %s : liste de variables modifiée, nouvelle ingestion", unit)
+        params = {"get": variables_sig, **geography}
         try:
             table = client.get_table(f"{year}/{dataset}", params)
         except MissingApiKeyError:
@@ -91,7 +103,9 @@ def run_acs_api(
                 ),
             )
         producer.flush()
-        checkpoints.update(unit, completed=True, records=len(table.rows), raw_file=raw_path)
+        checkpoints.update(
+            unit, completed=True, records=len(table.rows), raw_file=raw_path, variables=variables_sig
+        )
         producer.send_event("api_batch_completed", dataset=dataset, year=year, records=len(table.rows))
         summary["years_ok"].append(year)
         summary["records"] += len(table.rows)
@@ -108,10 +122,22 @@ def _fingerprint(rec: Mapping[str, str]) -> str:
     return hashlib.sha1(f"{rec.get('cell_value')}|{rec.get('error_data')}".encode()).hexdigest()[:12]
 
 
+VALUE_FIELDS = ("cell_value", "error_data")
+
+
 def series_key(dataset: str, rec: Mapping[str, str]) -> str:
-    parts = [dataset] + [rec.get(f, "") for f in ("category_code", "data_type_code", "seasonally_adj",
-                                                   "time_slot_id", "time")]
-    return "|".join(parts)
+    """Identité d'une observation : toutes les dimensions renvoyées par l'API, hors valeur.
+
+    Générique volontairement : si l'API ajoute une dimension (région, géographie 'us'...),
+    elle entre dans la clé au lieu de faire collisionner des séries différentes.
+    """
+    return "|".join([dataset] + [str(v) for k, v in rec.items() if k not in VALUE_FIELDS])
+
+
+def _dataset_spec(spec: Any) -> tuple[str, dict[str, str]]:
+    if isinstance(spec, Mapping):
+        return spec.get("label", ""), dict(spec.get("params", {}))
+    return str(spec), {}
 
 
 def poll_eits_once(
@@ -126,9 +152,11 @@ def poll_eits_once(
     published: dict[str, int] = {}
     poll_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
-    for ds, label in cfg["datasets"].items():
+    for ds, spec in cfg["datasets"].items():
+        label, extra_params = _dataset_spec(spec)
+        params = {"get": ",".join(fields), "time": cfg.get("time", "from 2020"), **extra_params}
         try:
-            table = client.get_table(f"timeseries/eits/{ds}", {"get": ",".join(fields), "time": cfg.get("time", "from 2020")})
+            table = client.get_table(f"timeseries/eits/{ds}", params)
         except MissingApiKeyError:
             raise
         except CensusApiError as exc:
@@ -139,13 +167,23 @@ def poll_eits_once(
         state_id = f"eits:{ds}"
         seen: dict[str, str] = store.get(state_id).get("fingerprints", {})
         changes = []
+        keys_in_response: set[str] = set()
+        duplicates = 0
         for rec in table.records():
             key = series_key(ds, rec)
+            if key in keys_in_response:
+                duplicates += 1       # clé ambiguë : une dimension manque dans `fields`
+            keys_in_response.add(key)
             fp = _fingerprint(rec)
             if seen.get(key) == fp:
                 continue
             changes.append((key, rec, "new_observation" if key not in seen else "revision"))
             seen[key] = fp
+
+        if duplicates:
+            log.warning("[eits] %s : %d observation(s) partagent la même clé ; ajouter la dimension manquante "
+                        "dans eits_stream.fields", ds, duplicates)
+            producer.send_event("ambiguous_series_key", dataset=f"eits/{ds}", duplicates=duplicates)
 
         raw_path = None
         if changes:

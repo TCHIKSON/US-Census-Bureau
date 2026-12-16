@@ -44,3 +44,29 @@ pas des fixtures. Le relevé machine est dans [verification.json](verification.j
 
 Interface Kafka : HTTP 200, cluster `census` ONLINE. Le second passage de
 l’archivage automatique confirme `scanned=12 archived=0 errors=0`.
+
+
+## Revalidation du 16 décembre 2026 après les changements de Kevin
+
+Version vérifiée : fusion locale de `origin/main` au commit **87d1a70**
+avec la contribution HDFS **a8ee5da**. Aucun conflit de fusion et aucune
+correction du code Kafka ou HDFS nécessaire.
+
+- **57 tests ingestion réussis**, incluant les nouvelles variables ACS,
+  la réingestion après enrichissement et les clés régionales EITS.
+- Test croisé des vrais producteurs : **12 enveloppes intactes sur trois
+  partitions** jusqu'à HDFS, avec clés et headers conservés.
+- Test d'archivage : CSV, JSON et binaire intacts ; téléchargements partiels
+  ignorés ; ancienne et nouvelle version d'une réponse API conservées.
+- Quatre producteurs relancés sur les vrais fichiers : **25 nouvelles
+  observations chacun**, aucun échec. **50 identifiants distincts par source**
+  sont maintenant présents dans HDFS, soit 200 observations cumulées.
+- Les **11 originaux**, totalisant **54 409 580 octets**, ont de nouveau
+  été vérifiés par SHA-256 depuis HDFS.
+- `fsck /datalake/bronze` : **HEALTHY**, deux DataNodes, réplication
+  moyenne de 2, zéro bloc manquant, corrompu ou sous-répliqué.
+- La commande `stats` de la nouvelle version termine avec le code 0.
+
+Cette validation reste celle du profil `small`, sans appel API Census
+authentifié en direct et sans les modules Spark/ML encore absents.
+La fusion est préparée localement sur `feat/hdfs`, sans commit ni push automatique.

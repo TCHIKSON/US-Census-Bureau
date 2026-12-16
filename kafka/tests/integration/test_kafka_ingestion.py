@@ -1,8 +1,8 @@
 """Tests d'intégration contre un vrai broker Kafka.
 
 Lancement : docker compose --profile test run --rm kafka-tests
-Chaque test crée ses propres topics temporaires (census.test.<uuid>.*) et les supprime :
-les topics de production ne sont jamais pollués.
+Chaque test crée ses propres topics temporaires (census.test.<uuid>.*), y compris pour la
+DLQ et les événements, et les supprime à la fin : les topics réels ne sont jamais écrits.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ import pytest
 from producers.checkpoint import CheckpointStore
 from producers.file_producer import run_file_source
 from producers.kafka_utils import (
-    DLQ_TOPIC,
-    EVENTS_TOPIC,
     IngestionProducer,
     ensure_topics,
     topic_stats,
@@ -65,9 +63,9 @@ def temp_topics(admin):
                 pass
 
 
-def consume_all(topic: str, expected: int | None = None, timeout: float = 30.0, from_end_of: dict | None = None):
-    """Lit les messages d'un topic depuis le début (ou depuis des offsets donnés)."""
-    from confluent_kafka import Consumer, TopicPartition
+def consume_all(topic: str, expected: int | None = None, timeout: float = 30.0):
+    """Lit les messages d'un topic depuis le début."""
+    from confluent_kafka import Consumer
 
     consumer = Consumer({
         "bootstrap.servers": BOOTSTRAP,
@@ -75,10 +73,7 @@ def consume_all(topic: str, expected: int | None = None, timeout: float = 30.0, 
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
     })
-    if from_end_of:
-        consumer.assign([TopicPartition(topic, p, off) for p, off in from_end_of.items()])
-    else:
-        consumer.subscribe([topic])
+    consumer.subscribe([topic])
     out = []
     deadline = time.monotonic() + timeout
     idle_deadline = None
@@ -102,19 +97,16 @@ def consume_all(topic: str, expected: int | None = None, timeout: float = 30.0, 
     return out
 
 
-def end_offsets(topic: str) -> dict[int, int]:
-    from confluent_kafka import Consumer, TopicPartition
+@pytest.fixture
+def real_producer(temp_topics):
+    """Producteur réel dont la DLQ et les événements vont dans des topics temporaires."""
+    side = {"dlq_topic": temp_topics("side-dlq", 1), "events_topic": temp_topics("side-events", 1)}
 
-    c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": "offsets-probe"})
-    try:
-        parts = c.list_topics(topic, timeout=10).topics[topic].partitions
-        return {p: c.get_watermark_offsets(TopicPartition(topic, p), timeout=10)[1] for p in parts}
-    finally:
-        c.close()
+    def make(source: str) -> IngestionProducer:
+        return IngestionProducer.create(BOOTSTRAP, "it-tests", source, **side)
 
-
-def real_producer(source: str) -> IngestionProducer:
-    return IngestionProducer.create(BOOTSTRAP, "it-tests", source)
+    make.topics = side
+    return make
 
 
 # ----------------------------------------------------------------------------------------
@@ -134,7 +126,7 @@ def test_declared_topics_exist_with_expected_layout(admin):
     assert conf["cleanup.policy"].value == "compact"
 
 
-def test_messages_arrive_intact_and_keyed(tmp_path, temp_topics):
+def test_messages_arrive_intact_and_keyed(tmp_path, temp_topics, real_producer):
     topic = temp_topics("pums")
     write_zip(tmp_path / "raw/pums/2023/5-Year/csv_pvt.zip", {"psam_p50.csv": (PUMS_PERSON_HEADER, pums_rows(500))})
     producer = real_producer("it_pums")
@@ -153,7 +145,7 @@ def test_messages_arrive_intact_and_keyed(tmp_path, temp_topics):
     assert len({m.partition() for m in msgs}) > 1
 
 
-def test_several_producers_on_several_topics_in_parallel(tmp_path, temp_topics):
+def test_several_producers_on_several_topics_in_parallel(tmp_path, temp_topics, real_producer):
     sizes = {"a": 300, "b": 200, "c": 100}
     topics, threads, results = {}, [], {}
     for name, n in sizes.items():
@@ -176,7 +168,7 @@ def test_several_producers_on_several_topics_in_parallel(tmp_path, temp_topics):
         assert len(consume_all(topics[name], expected=n)) == n
 
 
-def test_ingestion_continuity_after_restart(tmp_path, temp_topics):
+def test_ingestion_continuity_after_restart(tmp_path, temp_topics, real_producer):
     """Producteur arrêté en cours de route puis relancé : 1000 lignes, sans trou ni doublon."""
     topic = temp_topics("continuity")
     write_zip(tmp_path / "raw/pums/2023/5-Year/csv_pus.zip", {
@@ -198,23 +190,21 @@ def test_ingestion_continuity_after_restart(tmp_path, temp_topics):
     assert set(serials) == {f"2023HU{i:07d}" for i in range(1, 1001)}
 
 
-def test_rejected_rows_and_lifecycle_events_are_published(tmp_path, temp_topics):
+def test_rejected_rows_and_lifecycle_events_are_published(tmp_path, temp_topics, real_producer):
     topic = temp_topics("dlq")
     rows = pums_rows(10)
     rows[4][1] = ""   # SERIALNO manquant
     write_zip(tmp_path / "raw/pums/2023/5-Year/csv_pvt.zip", {"psam_p50.csv": (PUMS_PERSON_HEADER, rows)})
-    source = f"it_dlq_{uuid.uuid4().hex[:6]}"
-    dlq_start, ev_start = end_offsets(DLQ_TOPIC), end_offsets(EVENTS_TOPIC)
+    source = "it_dlq"
 
     run_file_source(source, pums_source_cfg(tmp_path / "raw", topic), real_producer(source),
                     CheckpointStore(tmp_path / "cp.json"))
 
     assert len(consume_all(topic, expected=9)) == 9
-    dlq = [json.loads(m.value()) for m in consume_all(DLQ_TOPIC, from_end_of=dlq_start, timeout=15)]
-    mine = [d for d in dlq if d["source"] == source]
-    assert len(mine) == 1 and mine[0]["origin"]["line"] == 5
-    events = [json.loads(m.value()) for m in consume_all(EVENTS_TOPIC, from_end_of=ev_start, timeout=15)]
-    assert [e["event"] for e in events if e["source"] == source] == ["unit_started", "unit_completed"]
+    dlq = [json.loads(m.value()) for m in consume_all(real_producer.topics["dlq_topic"], expected=1)]
+    assert len(dlq) == 1 and dlq[0]["origin"]["line"] == 5 and dlq[0]["source"] == source
+    events = [json.loads(m.value()) for m in consume_all(real_producer.topics["events_topic"], expected=2)]
+    assert [e["event"] for e in events] == ["unit_started", "unit_completed"]
 
 
 def test_stats_reports_topics():

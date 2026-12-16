@@ -5,12 +5,12 @@
   "sha256_all_originals": "passed",
   "replication": 2,
   "real_census_records_in_hdfs": {
-    "cbp_county": 25,
-    "popest_county": 25,
-    "pums_housing": 25,
-    "pums_person": 25
+    "cbp_county": 50,
+    "popest_county": 50,
+    "pums_housing": 50,
+    "pums_person": 50
   },
-  "kevin_tests_passed": 51,
+  "kevin_tests_passed": 57,
   "producer_contract_records": 12,
   "producer_contract_partitions": 3,
   "raw_archive_versions": "passed",
@@ -18,8 +18,13 @@
   "kafka_version": "4.3.2",
   "git_branch": "feat/hdfs",
   "kevin_base_commit": "36356fe",
-  "tested_at": "2026-12-15T16:59:28.377755+00:00",
+  "tested_at": "2026-12-16T10:02:06.818926+00:00",
   "kafka_ui_http_status": 200,
   "kafka_ui_cluster": "ONLINE",
-  "raw_sync_repeat": "12 scanned, 0 archived, 0 errors"
+  "raw_sync_repeat": "12 scanned, 0 archived, 0 errors",
+  "verified_with_kevin_commit": "87d1a70",
+  "hdfs_fsck": "HEALTHY",
+  "missing_blocks": 0,
+  "under_replicated_blocks": 0,
+  "new_real_census_records_rechecked": 100
 }
