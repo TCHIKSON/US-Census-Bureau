@@ -329,13 +329,63 @@ services:
   # docker compose --profile spark-batch run --rm spark-pipeline
   spark-pipeline:
     <<: *spark
-    profiles: [spark-batch]
+    profiles: [spark-batch, analytics]
     restart: "no"
     entrypoint: ["bash", "/opt/jobs/run_pipeline.sh"]
     command: []
     depends_on:
       spark-master:
         condition: service_healthy
+      producer-pums-person:
+        condition: service_completed_successfully
+      producer-pums-housing:
+        condition: service_completed_successfully
+      hdfs-init:
+        condition: service_completed_successfully
+
+  # Indicateurs pondérés, tables Gold pour le dashboard et clustering Spark MLlib.
+  spark-analytics:
+    <<: *spark
+    profiles: [analytics]
+    volumes:
+      - ./analytics/machine_learning:/opt/jobs/machine_learning:ro
+    command: ["/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=2",
+              "--conf", "spark.executor.memory=1536m",
+              "--py-files", "/opt/jobs/common.py",
+              "/opt/jobs/analytics_pipeline.py"]
+    restart: "no"
+    depends_on:
+      spark-master:
+        condition: service_healthy
+      spark-pipeline:
+        condition: service_completed_successfully
+      producer-reference:
+        condition: service_completed_successfully
+
+  # Dashboard Streamlit : lit exclusivement les exports Gold publiés dans HDFS.
+  analytics-dashboard:
+    build: ./analytics
+    image: census-analytics-dashboard:latest
+    profiles: [analytics]
+    environment:
+      WEBHDFS_URL: http://namenode:9870
+      HADOOP_USER_NAME: hadoop
+      DATA_PROFILE: ${DATA_PROFILE:-small}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    networks: [census-net]
+    depends_on:
+      namenode:
+        condition: service_healthy
+      spark-analytics:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 volumes:
   census_data:

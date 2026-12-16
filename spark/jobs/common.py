@@ -35,7 +35,9 @@ def nombre(cle):
 
 # Colonnes retenues pour la couche Silver, par source. ("colonne_census", type).
 PUMS_PERSON = {
-    "serialno": ("SERIALNO", "txt"), "state": ("STATE", "txt"),
+    "serialno": ("SERIALNO", "txt"), "sporder": ("SPORDER", "num"),
+    "state": ("STATE", "txt"),
+    "person_weight": ("PWGTP", "num"),
     "age": ("AGEP", "num"), "sex": ("SEX", "num"), "wage": ("WAGP", "num"),
     "income": ("PINCP", "num"), "poverty_ratio": ("POVPIP", "num"),
     "education": ("SCHL", "num"), "employment": ("ESR", "num"),
@@ -45,6 +47,7 @@ PUMS_PERSON = {
 
 PUMS_HOUSING = {
     "serialno": ("SERIALNO", "txt"), "state": ("STATE", "txt"),
+    "household_weight": ("WGTP", "num"),
     "hh_income": ("HINCP", "num"), "rent_burden": ("GRPIP", "num"),
     "owner_cost": ("OCPIP", "num"), "tenure": ("TEN", "num"),
     "home_value": ("VALP", "num"),

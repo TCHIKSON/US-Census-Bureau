@@ -5,7 +5,7 @@ Projet Big Data (IPSSI) : ingestion, stockage, traitement et visualisation des d
 
 > Ce README couvre l'**ingestion Kafka** et son **stockage HDFS Bronze**.
 > La documentation HDFS détaillée se trouve dans [hdfs/README.md](hdfs/README.md).
-> Les parties Spark et analytics se brancheront sur les mêmes conventions.
+> Les traitements Spark et le dashboard analytics utilisent les mêmes conventions.
 
 ## Démarrage rapide
 
@@ -327,3 +327,13 @@ isolés. Le profil `small` valide l'intégration, pas le seuil Big Data de 2 Go.
 Voir [la documentation HDFS](hdfs/README.md),
 [les résultats de validation](hdfs/tests/VALIDATION.md) et
 [le relevé des données réelles vérifiées](hdfs/tests/verification.json).
+
+## Personne 4 — Analytics, Machine Learning et Dashboard
+
+Le profil analytics lance le pipeline Silver/Gold, les indicateurs pondérés, le clustering de comtés avec Spark MLlib et le dashboard Streamlit :
+
+~~~powershell
+docker compose --profile analytics up -d --build
+~~~
+
+Le dépôt est configuré localement en DATA_PROFILE=full dans .env : les fichiers PUMS nationaux 2023 dépassent 3 Go compressés. Les tables Gold et les indicateurs développés sont décrits dans [analytics/README.md](analytics/README.md). Dashboard : <http://localhost:8501>.
