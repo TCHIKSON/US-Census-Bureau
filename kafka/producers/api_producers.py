@@ -24,6 +24,7 @@ from .kafka_utils import IngestionProducer
 log = logging.getLogger(__name__)
 
 GEO_COLUMNS = ("state", "county", "tract", "block group", "place", "us")
+MAX_API_VARIABLES = 50  # limite de l'API Census pour le paramètre get=
 
 
 def _save_raw(raw_dir: str | Path | None, name: str, content: bytes) -> str | None:
@@ -53,14 +54,25 @@ def run_acs_api(
     dataset = cfg.get("dataset", "acs/acs5")
     variables: Mapping[str, str] = cfg["variables"]
     geography: Mapping[str, str] = cfg.get("geography", {"for": "county:*"})
+    if len(variables) > MAX_API_VARIABLES:
+        raise ValueError(
+            f"acs_api : {len(variables)} variables demandées, l'API Census en accepte "
+            f"{MAX_API_VARIABLES} au maximum par requête"
+        )
+    # Signature de la liste : ajouter/retirer une variable republie les années déjà ingérées
+    # (le topic est compacté, les nouveaux messages remplacent les anciens à clé égale).
+    variables_sig = ",".join(variables)
     summary: dict[str, Any] = {"topic": topic, "years_ok": [], "years_failed": {}, "records": 0}
 
     for year in years or cfg["years"]:
         unit = f"acs5:{year}:{geography.get('for')}"
-        if checkpoints.get(unit).get("completed") and not force:
-            log.info("[acs] %s déjà ingéré, ignoré", unit)
-            continue
-        params = {"get": ",".join(variables), **geography}
+        state = checkpoints.get(unit)
+        if state.get("completed") and not force:
+            if state.get("variables") == variables_sig:
+                log.info("[acs] %s déjà ingéré, ignoré", unit)
+                continue
+            log.info("[acs] %s : liste de variables modifiée, nouvelle ingestion", unit)
+        params = {"get": variables_sig, **geography}
         try:
             table = client.get_table(f"{year}/{dataset}", params)
         except MissingApiKeyError:
@@ -91,7 +103,9 @@ def run_acs_api(
                 ),
             )
         producer.flush()
-        checkpoints.update(unit, completed=True, records=len(table.rows), raw_file=raw_path)
+        checkpoints.update(
+            unit, completed=True, records=len(table.rows), raw_file=raw_path, variables=variables_sig
+        )
         producer.send_event("api_batch_completed", dataset=dataset, year=year, records=len(table.rows))
         summary["years_ok"].append(year)
         summary["records"] += len(table.rows)

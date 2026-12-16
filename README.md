@@ -106,6 +106,39 @@ téléchargement interrompu (`curl -C -`), vérifie les CRC des ZIP avant de les
 écrit un manifeste (`/data/raw/_manifest.tsv` : URL, taille, sha256) plus un marqueur
 `_SUCCESS`.
 
+### Données sur les inégalités sociales
+
+Le sujet d'analyse est couvert à deux niveaux :
+
+* **individuel** (PUMS, une ligne par personne ou par logement) : revenu (`PINCP`), salaire
+  (`WAGP`), ratio de pauvreté (`POVPIP`), origine (`RAC1P`, `HISP`), sexe (`SEX`), âge
+  (`AGEP`), diplôme (`SCHL`), emploi (`ESR`), assurance santé (`HICOV`), handicap (`DIS`) ;
+  côté logement : revenu du ménage (`HINCP`), taux d'effort loyer (`GRPIP`) ou propriétaire
+  (`OCPIP`), statut d'occupation (`TEN`), valeur du bien (`VALP`). Toutes les colonnes sont
+  conservées. Leur signification est dans le dictionnaire PUMS téléchargé par `init.sh`.
+* **par comté, de 2015 à 2024** (`census.acs.county`, 37 variables, liste dans
+  [`sources.yaml`](kafka/config/sources.yaml)) :
+
+  | Thème | Champs du message |
+  |---|---|
+  | Inégalité de revenu | `gini_index` (0 = égalité parfaite, 1 = inégalité maximale) |
+  | Revenu par origine | `median_household_income_white_non_hispanic`, `_white`, `_black`, `_hispanic` |
+  | Pauvreté par origine | `below_poverty_*` / `poverty_universe_*` (`white`, `black`, `hispanic`) pour calculer les taux |
+  | Écart hommes / femmes | `median_earnings_male`, `median_earnings_female` |
+  | Accès à la santé | `uninsured_*` (4 tranches d'âge) / `health_insurance_universe` |
+  | Contexte | population, revenu médian et par habitant, chômage, diplômés, loyers, propriétaires/locataires, composition ethnique |
+
+  Toutes les valeurs arrivent sous forme de **texte** : il faut les convertir côté Spark. Une
+  valeur vide ou négative (`-666666666`) signifie « estimation indisponible ». Par exemple, le
+  revenu médian des ménages noirs manque pour environ 1 200 comtés sur 3 220, où il y a trop
+  peu de ménages noirs dans l'échantillon. Il faut filtrer ces valeurs avant de calculer une
+  moyenne.
+
+Pour ajouter une variable ACS, il suffit de modifier `variables` dans `sources.yaml` (50 au
+maximum), puis de lancer `docker compose --profile api up -d --build producer-acs-api`. Le
+producteur détecte que la liste a changé et republie toutes les années. Comme le topic est
+compacté, les nouveaux messages remplacent les anciens.
+
 ### Topics
 
 Définis dans [`kafka/config/topics.yaml`](kafka/config/topics.yaml), créés par le service

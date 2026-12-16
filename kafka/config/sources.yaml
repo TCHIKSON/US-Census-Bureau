@@ -65,7 +65,11 @@ acs_api:
   geography:
     for: "county:*"
   raw_dir: /data/raw/api/acs5    # réponses brutes conservées telles que reçues (pour HDFS)
-  variables:                     # code Census -> nom lisible dans le message
+  # Code Census -> nom lisible dans le message (50 variables au maximum par requête API).
+  # Modifier cette liste suffit : les années déjà ingérées sont republiées automatiquement.
+  # Valeurs négatives du type -666666666 = estimation indisponible (trop peu d'échantillon).
+  variables:
+    # --- Profil général du comté ---
     NAME: name
     B01003_001E: total_population
     B01002_001E: median_age
@@ -83,6 +87,31 @@ acs_api:
     B02001_002E: race_white_alone
     B02001_003E: race_black_alone
     B03003_003E: hispanic_or_latino
+    # --- Inégalités de revenu ---
+    B19083_001E: gini_index                          # 0 = égalité parfaite, 1 = inégalité maximale
+    B19013H_001E: median_household_income_white_non_hispanic
+    B19013A_001E: median_household_income_white
+    B19013B_001E: median_household_income_black
+    B19013I_001E: median_household_income_hispanic
+    # --- Pauvreté par origine (total = population dont la pauvreté est mesurée) ---
+    B17001_001E: poverty_universe
+    B17001A_001E: poverty_universe_white
+    B17001A_002E: below_poverty_white
+    B17001B_001E: poverty_universe_black
+    B17001B_002E: below_poverty_black
+    B17001I_001E: poverty_universe_hispanic
+    B17001I_002E: below_poverty_hispanic
+    # --- Écart de revenus hommes / femmes (revenus médians du travail, 16 ans et plus) ---
+    B20002_001E: median_earnings
+    B20002_002E: median_earnings_male
+    B20002_003E: median_earnings_female
+    # --- Accès à la santé : personnes sans assurance maladie, par tranche d'âge ---
+    B27010_001E: health_insurance_universe
+    B27010_017E: uninsured_under_19                  # "Under 18" en 2015-2016, tranches décalées d'un an
+    # (la somme des 4 colonnes = total des non-assurés reste comparable sur toutes les années)
+    B27010_033E: uninsured_19_to_34
+    B27010_050E: uninsured_35_to_64
+    B27010_066E: uninsured_65_plus
 
 # ----------------------------------------------------------------------------------
 # 3) Flux temps réel - Economic Indicators Time Series : python -m producers eits-stream

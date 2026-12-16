@@ -130,6 +130,41 @@ def test_acs_publishes_renamed_fields_and_saves_raw(tmp_path, fake_kafka, ingest
     assert [call[0].split("/data/")[1] for call in session2.calls] == ["2022/acs/acs5"]
 
 
+def test_acs_reingests_completed_years_when_variables_change(tmp_path, fake_kafka, ingestion):
+    store = CheckpointStore(tmp_path / "cp.json")
+    cfg = {**ACS_CFG, "years": [2023]}
+    run_acs_api(cfg, client(FakeResponse(200, ACS_PAYLOAD))[0], ingestion, store)
+
+    c, session = client()                                      # même liste : aucun appel API
+    run_acs_api(cfg, c, ingestion, store)
+    assert session.calls == []
+
+    gini_payload = [row[:3] + [g] + row[3:] for row, g in zip(ACS_PAYLOAD, ["B19083_001E", "0.4578", "0.5165"])]
+    cfg2 = {**cfg, "variables": {**cfg["variables"], "B19083_001E": "gini_index"}}
+    c, session = client(FakeResponse(200, gini_payload))
+    run_acs_api(cfg2, c, ingestion, store)                     # variable ajoutée : 2023 republiée
+    assert session.calls[0][1]["get"] == "NAME,B01003_001E,B19013_001E,B19083_001E"
+    last = fake_kafka.values("census.acs.county")[-1]
+    assert last["data"]["gini_index"] == "0.5165"
+    assert fake_kafka.on("census.acs.county")[-1].key() == b"2023:06037"   # même clé : remplace l'ancien
+
+
+def test_acs_rejects_more_variables_than_the_api_allows(tmp_path, ingestion):
+    cfg = {**ACS_CFG, "variables": {f"B{i:05d}_001E": f"v{i}" for i in range(51)}}
+    c, session = client()
+    with pytest.raises(ValueError, match="50"):
+        run_acs_api(cfg, c, ingestion, CheckpointStore(tmp_path / "cp.json"))
+    assert session.calls == []
+
+
+def test_declared_acs_variables_fit_in_one_request():
+    from producers.settings import load_sources
+    variables = load_sources()["acs_api"]["variables"]
+    assert len(variables) <= 50
+    assert len(set(variables.values())) == len(variables)      # noms lisibles uniques
+    assert {"gini_index", "below_poverty_black", "median_earnings_female"} <= set(variables.values())
+
+
 # ----------------------------------------------------------------------- EITS -----
 EITS_CFG = {
     "topic": "census.eits.indicators",
