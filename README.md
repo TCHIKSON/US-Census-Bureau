@@ -3,9 +3,9 @@
 Projet Big Data (IPSSI) : ingestion, stockage, traitement et visualisation des données du
 [US Census Bureau](https://data.census.gov/).
 
-> Ce README couvre pour l'instant la partie **ingestion des données et Kafka** (Personne 1).
-> Les parties HDFS, Spark et analytics se branchent sur les mêmes conventions (voir
-> [Points d'intégration](#points-dintégration-pour-les-autres-briques)).
+> Ce README couvre l'**ingestion Kafka** et son **stockage HDFS Bronze**.
+> La documentation HDFS détaillée se trouve dans [hdfs/README.md](hdfs/README.md).
+> Les parties Spark et analytics se brancheront sur les mêmes conventions.
 
 ## Démarrage rapide
 
@@ -289,3 +289,41 @@ kafka/
 │   └── envelope.py       format des messages
 └── tests/                unitaires + intégration
 ```
+
+
+## Stockage HDFS intégré
+
+La contribution HDFS utilise le réseau existant `census-net` et le volume
+`census_data`, sans modifier les producteurs ni le téléchargement ci-dessus.
+
+- `namenode`, `datanode-1`, `datanode-2` : HDFS avec réplication effective de 2.
+- `hdfs-init` : crée Bronze, Silver, Gold et les espaces de checkpoints.
+- `hdfs-raw-sync` : archive les originaux de `/data/raw` dans HDFS, contrôle
+  leur SHA-256 et conserve les versions des réponses API remplacées.
+- `hdfs-kafka-sink` : consomme les huit topics Census et conserve les octets
+  des messages avec leurs clés, headers et offsets.
+
+`docker compose up -d --build` lance également ces services. Interface HDFS :
+<http://localhost:19870>. L'adresse des clients Docker est `hdfs://namenode:9000`.
+
+```powershell
+docker compose logs -f hdfs-raw-sync hdfs-kafka-sink
+docker compose exec -T namenode hdfs dfs -ls -R /datalake/bronze
+docker compose exec -T namenode check-storage.sh
+```
+
+Tests HDFS et contrat avec les vrais producteurs de cette partie :
+
+```powershell
+docker compose stop hdfs-raw-sync hdfs-kafka-sink
+powershell -ExecutionPolicy Bypass -File hdfs/tests/run-tests.ps1 -IncludeKafka
+docker compose up -d hdfs-raw-sync hdfs-kafka-sink
+```
+
+La suite HDFS recrée les conteneurs pour tester la persistance : arrêter les
+consommateurs avant son lancement. Les tests utilisent des topics et chemins
+isolés. Le profil `small` valide l'intégration, pas le seuil Big Data de 2 Go.
+
+Voir [la documentation HDFS](hdfs/README.md),
+[les résultats de validation](hdfs/tests/VALIDATION.md) et
+[le relevé des données réelles vérifiées](hdfs/tests/verification.json).

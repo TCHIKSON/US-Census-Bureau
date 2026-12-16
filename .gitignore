@@ -225,3 +225,7 @@ __marimo__/
 # Données téléchargées (volume Docker / dossier local) : jamais versionnées
 data/*
 !data/.gitkeep
+
+# Construction Maven de la contribution HDFS
+**/target/
+*.class
