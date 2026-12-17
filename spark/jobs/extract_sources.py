@@ -58,5 +58,6 @@ print("pums housing :", extraire_zip("/data/raw/pums/*/*/csv_h*.zip",
       lambda m: m.startswith("psam_h") and m.endswith(".csv"), "/datalake/bronze/pums/housing"))
 print("popest :", copier_csv("/data/raw/popest/*.csv", "/datalake/bronze/popest"))
 print("cbp :", extraire_zip("/data/raw/cbp/*.zip", lambda m: m.endswith(".txt"), "/datalake/bronze/cbp"))
+print("acs :", copier_csv("/data/raw/acs/*.csv", "/datalake/bronze/acs"))
 
 spark.stop()
