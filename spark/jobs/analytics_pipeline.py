@@ -1,17 +1,29 @@
 """Build compact Gold tables and a reproducible county clustering model for Person 4."""
 
-from pyspark.sql import functions as F
+from pyspark.sql import Window, functions as F
 from pyspark.storagelevel import StorageLevel
 
 from machine_learning.county_clustering import fit_county_model
 
-from common import BRONZE_CBP, BRONZE_POPEST, GOLD, SILVER, session
+from common import BRONZE_ACS, BRONZE_CBP, BRONZE_POPEST, GOLD, SILVER, session
 
 BASE = GOLD + "/analytics"
 EXPORT = BASE + "/export"
-# A rank accuracy of 1,000 (0.1%) is sufficient for dashboard percentiles and
-# keeps Spark's per-key quantile buffers within the local executor heap on full PUMS.
-PERCENTILE_ACCURACY = 1000
+
+
+def weighted_percentiles(df, group, value, weight, specs):
+    # Percentiles PONDERES par le poids d'echantillonnage (PWGTP/WGTP) : pour chaque
+    # groupe, la plus petite valeur dont le poids cumule atteint q * poids total. Sans
+    # ca, une mediane brute compte les repondants, pas les habitants representes.
+    d = (df.where(F.col(value).isNotNull() & (F.col(weight) > 0))
+         .select(F.col(group).alias("_g"), F.col(value).alias("_v"),
+                 F.col(weight).cast("double").alias("_w")))
+    ordre = Window.partitionBy("_g").orderBy("_v")
+    d = (d.withColumn("_cum", F.sum("_w").over(ordre))
+           .withColumn("_tot", F.sum("_w").over(Window.partitionBy("_g"))))
+    aggs = [F.min(F.when(F.col("_cum") >= F.col("_tot") * F.lit(q), F.col("_v"))).alias(alias)
+            for q, alias in specs]
+    return d.groupBy("_g").agg(*aggs).withColumnRenamed("_g", group)
 
 
 def lire_csv(spark, chemin):
@@ -63,9 +75,6 @@ def build_state_tables(spark):
                 F.sum(F.when(F.col("income").isNotNull() & (F.col("person_weight") > 0),
                              F.col("person_weight"))), 0).alias("mean_income"),
         F.round(F.sum("person_weight"), 0).alias("population_estimate"),
-        F.round(F.expr(f"percentile_approx(income, 0.5, {PERCENTILE_ACCURACY})"), 0).alias("median_income"),
-        F.round(F.expr(f"percentile_approx(income, 0.1, {PERCENTILE_ACCURACY})"), 0).alias("income_p10"),
-        F.round(F.expr(f"percentile_approx(income, 0.9, {PERCENTILE_ACCURACY})"), 0).alias("income_p90"),
         F.round(F.sum(F.when(F.col("poverty_ratio").isNotNull(),
                              F.col("person_weight") * (F.col("poverty_ratio") < 100).cast("double"))) /
                 F.sum(F.when(F.col("poverty_ratio").isNotNull(), F.col("person_weight"))), 4).alias("poverty_rate"),
@@ -88,8 +97,17 @@ def build_state_tables(spark):
         F.round(F.sum(F.when(F.col("employment").isin(1, 2, 3),
                              F.col("person_weight") * F.col("employment").isin(1, 2).cast("double"))) /
                 F.sum(F.when(F.col("employment").isin(1, 2, 3), F.col("person_weight"))), 4).alias("employment_rate"),
-    ).withColumn("income_p90_p10_ratio",
-                 F.round(F.col("income_p90") / F.when(F.col("income_p10") > 0, F.col("income_p10")), 3)))
+    ))
+
+    income_pct = weighted_percentiles(people, "state", "income", "person_weight",
+                                      [(0.1, "income_p10"), (0.5, "median_income"), (0.9, "income_p90")])
+    income_pct = income_pct.select(
+        "state", F.round("income_p10", 0).alias("income_p10"),
+        F.round("median_income", 0).alias("median_income"),
+        F.round("income_p90", 0).alias("income_p90"))
+    state = (state.join(income_pct, "state", "left")
+             .withColumn("income_p90_p10_ratio",
+                         F.round(F.col("income_p90") / F.when(F.col("income_p10") > 0, F.col("income_p10")), 3)))
 
     wage = (people.where((F.col("wage") > 0) & (F.col("person_weight") > 0) & F.col("sex").isin(1, 2))
             .groupBy("state").agg(
@@ -104,18 +122,23 @@ def build_state_tables(spark):
 
     homes = (housing.groupBy("state").agg(
         F.count("*").alias("household_sample"),
-        F.round(F.expr(f"percentile_approx(hh_income, 0.5, {PERCENTILE_ACCURACY})"), 0).alias("median_household_income"),
-        F.round(F.expr(f"percentile_approx(rent_burden, 0.5, {PERCENTILE_ACCURACY})"), 1).alias("median_rent_burden"),
         F.round(F.sum(F.when(F.col("rent_burden").isNotNull(),
                              F.col("household_weight") * (F.col("rent_burden") > 30).cast("double"))) /
                 F.sum(F.when(F.col("rent_burden").isNotNull(), F.col("household_weight"))), 4)
         .alias("rent_burden_over_30_share"),
-        F.round(F.expr(f"percentile_approx(home_value, 0.5, {PERCENTILE_ACCURACY})"), 0).alias("median_home_value"),
         F.round(F.sum(F.when(F.col("tenure").isNotNull(),
                              F.col("household_weight") * F.col("tenure").isin(1, 2).cast("double"))) /
                 F.sum(F.when(F.col("tenure").isNotNull(), F.col("household_weight"))), 4)
         .alias("owner_occupied_share"),
     ))
+    # Medianes logement PONDEREES par le poids des menages (WGTP).
+    hh_med = weighted_percentiles(housing, "state", "hh_income", "household_weight", [(0.5, "median_household_income")])
+    rent_med = weighted_percentiles(housing, "state", "rent_burden", "household_weight", [(0.5, "median_rent_burden")])
+    val_med = weighted_percentiles(housing, "state", "home_value", "household_weight", [(0.5, "median_home_value")])
+    homes = (homes
+             .join(hh_med.select("state", F.round("median_household_income", 0).alias("median_household_income")), "state", "left")
+             .join(rent_med.select("state", F.round("median_rent_burden", 1).alias("median_rent_burden")), "state", "left")
+             .join(val_med.select("state", F.round("median_home_value", 0).alias("median_home_value")), "state", "left"))
     state = state.join(homes, "state", "left")
     save_table(state.orderBy("state"), "states")
 
@@ -197,10 +220,22 @@ def build_counties(spark):
                             F.round(F.col("payroll_thousand_dollars") /
                                     F.when(F.col("jobs") > 0, F.col("jobs")), 2)))
 
-    # Indicateurs ACS par comte : optionnels (source API hors perimetre batch) -> colonnes a null.
-    for c in ["acs_year", "acs_population", "median_household_income_acs",
-              "acs_poverty_rate", "gini_index", "acs_uninsured_rate"]:
-        counties = counties.withColumn(c, F.lit(None).cast("double"))
+    # Indicateurs ACS 5 ans par comte (telecharges par data-init -> Bronze par extract_sources).
+    # Si l'ACS n'a pas pu etre recupere (API injoignable), on laisse les colonnes a null.
+    acs_cols = ["acs_year", "acs_population", "median_household_income_acs",
+                "gini_index", "acs_poverty_rate", "acs_uninsured_rate"]
+    try:
+        acs = lire_csv(spark, BRONZE_ACS)
+        acs = (acs.select(
+                F.concat(F.lpad(F.trim(col_any(acs, "state")), 2, "0"),
+                         F.lpad(F.trim(col_any(acs, "county")), 3, "0")).alias("geoid"),
+                *[num_any(acs, c).alias(c) for c in acs_cols])
+               .where(F.length("geoid") == 5).dropDuplicates(["geoid"]))
+        counties = counties.join(acs, "geoid", "left")
+    except Exception as err:
+        print("ACS indisponible, colonnes laissees a null:", err)
+        for c in acs_cols:
+            counties = counties.withColumn(c, F.lit(None).cast("double"))
 
     save_table(counties.orderBy("geoid"), "counties")
     return counties
