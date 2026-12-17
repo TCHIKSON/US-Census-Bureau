@@ -18,7 +18,6 @@ x-ingestion: &ingestion
     - path: .env
       required: false
   environment: &ingestion-env
-    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     STATE_DIR: /data/state/producers
   volumes:
     - census_data:/data
@@ -59,6 +58,8 @@ services:
       PUMS_YEARS: ${PUMS_YEARS:-2023}
       PUMS_STATES: ${PUMS_STATES:-vt de wy}
       CBP_YEARS: ${CBP_YEARS:-2022}
+      GEO_YEAR: ${GEO_YEAR:-2023}
+      CENSUS_API_KEY: ${CENSUS_API_KEY:-}   # clé gratuite (ACS) : https://api.census.gov/data/key_signup.html
     volumes:
       - census_data:/data
       - ./init.sh:/opt/init.sh:ro
@@ -174,6 +175,26 @@ services:
     depends_on:
       spark-master:
         condition: service_healthy
+
+  # Spark History Server : rejoue les event logs (hdfs:///spark-logs) pour consulter
+  # l'historique des jobs Spark terminés. Interface : http://localhost:18080
+  spark-history:
+    <<: *spark
+    hostname: spark-history
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    ports:
+      - "127.0.0.1:${SPARK_HISTORY_UI_PORT:-18080}:18080"
+    depends_on:
+      namenode:
+        condition: service_healthy
+      hdfs-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:18080 >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
 
   # Pipeline batch : HDFS (CSV PUMS extraits des ZIP) -> Silver (person+housing)
   # -> jointure -> agrégats Gold. Lit les fichiers bruts dans HDFS, pas Kafka.

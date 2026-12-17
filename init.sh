@@ -116,6 +116,62 @@ for year in $CBP_YEARS; do
   download "$CENSUS/programs-surveys/cbp/datasets/$year/cbp${yy}co.zip" "cbp/cbp${yy}co.zip"
 done
 
+# --- 3b. ACS 5 ans : indicateurs socio-économiques par comté (API Census, batch) -----
+# Remplit les colonnes ACS du dashboard (revenu médian, Gini, pauvreté, non-assurés).
+# Données statiques par millésime : un seul appel API, converti en CSV. Non bloquant.
+acs_dest="$RAW_DIR/acs/acs_county_${GEO_YEAR}.csv"
+mkdir -p "$(dirname "$acs_dest")"
+if [[ -f "$acs_dest" ]]; then
+  log "déjà présent : acs/$(basename "$acs_dest")"
+elif [[ -z "${CENSUS_API_KEY:-}" ]]; then
+  log "ATTENTION : CENSUS_API_KEY absente -> ACS ignoré (indicateurs ACS laissés vides). Clé gratuite : https://api.census.gov/data/key_signup.html"
+elif ACS_YEAR="$GEO_YEAR" DEST="$acs_dest.part" KEY="${CENSUS_API_KEY}" python3 - <<'PY'
+import os, json, csv, urllib.request
+year, dest, key = os.environ["ACS_YEAR"], os.environ["DEST"], os.environ["KEY"]
+base = f"https://api.census.gov/data/{year}/acs/acs5"
+det = base + f"?get=B01003_001E,B19013_001E,B19083_001E,B17001_001E,B17001_002E&for=county:*&key={key}"
+subj = base + f"/subject?get=S2701_C05_001E&for=county:*&key={key}"
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=180) as r:
+        rows = json.load(r)
+    return [dict(zip(rows[0], row)) for row in rows[1:]]
+
+def num(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return ""
+    return "" if x <= -666666666 else x
+
+details = fetch(det)
+uninsured = {(d["state"], d["county"]): num(d["S2701_C05_001E"]) for d in fetch(subj)}
+with open(dest, "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["state", "county", "acs_year", "acs_population",
+                "median_household_income_acs", "gini_index",
+                "acs_poverty_rate", "acs_uninsured_rate"])
+    for d in details:
+        st, co = d["state"], d["county"]
+        universe, below = num(d["B17001_001E"]), num(d["B17001_002E"])
+        poverty = round(below / universe, 4) if universe not in ("", 0) and below != "" else ""
+        unins = uninsured.get((st, co), "")
+        unins = round(unins / 100, 4) if unins != "" else ""
+        w.writerow([st, co, year, num(d["B01003_001E"]), num(d["B19013_001E"]),
+                    num(d["B19083_001E"]), poverty, unins])
+print("ACS counties:", len(details))
+PY
+then
+  mv "$acs_dest.part" "$acs_dest"
+  printf '%s\t%s\t%s\t%s\t%s\n' "acs/$(basename "$acs_dest")" "census-api-acs5" \
+    "$(stat -c %s "$acs_dest")" "$(sha256sum "$acs_dest" | cut -d' ' -f1)" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$MANIFEST"
+  log "ACS par comté récupéré : acs/$(basename "$acs_dest")"
+else
+  log "ATTENTION : ACS indisponible (non bloquant) — indicateurs ACS laissés vides"
+  rm -f "$acs_dest.part"
+fi
+
 # --- 4. Cartographie (données non textuelles : shapefiles) -> HDFS / dashboard ------
 download "$CENSUS/geo/tiger/GENZ$GEO_YEAR/shp/cb_${GEO_YEAR}_us_county_500k.zip" "geo/cb_${GEO_YEAR}_us_county_500k.zip"
 download "$CENSUS/geo/tiger/GENZ$GEO_YEAR/shp/cb_${GEO_YEAR}_us_state_500k.zip"  "geo/cb_${GEO_YEAR}_us_state_500k.zip"

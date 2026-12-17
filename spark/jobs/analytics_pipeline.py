@@ -5,7 +5,7 @@ from pyspark.storagelevel import StorageLevel
 
 from machine_learning.county_clustering import fit_county_model
 
-from common import BRONZE_CBP, BRONZE_POPEST, GOLD, SILVER, session
+from common import BRONZE_ACS, BRONZE_CBP, BRONZE_POPEST, GOLD, SILVER, session
 
 BASE = GOLD + "/analytics"
 EXPORT = BASE + "/export"
@@ -197,10 +197,22 @@ def build_counties(spark):
                             F.round(F.col("payroll_thousand_dollars") /
                                     F.when(F.col("jobs") > 0, F.col("jobs")), 2)))
 
-    # Indicateurs ACS par comte : optionnels (source API hors perimetre batch) -> colonnes a null.
-    for c in ["acs_year", "acs_population", "median_household_income_acs",
-              "acs_poverty_rate", "gini_index", "acs_uninsured_rate"]:
-        counties = counties.withColumn(c, F.lit(None).cast("double"))
+    # Indicateurs ACS 5 ans par comte (telecharges par data-init -> Bronze par extract_sources).
+    # Si l'ACS n'a pas pu etre recupere (API injoignable), on laisse les colonnes a null.
+    acs_cols = ["acs_year", "acs_population", "median_household_income_acs",
+                "gini_index", "acs_poverty_rate", "acs_uninsured_rate"]
+    try:
+        acs = lire_csv(spark, BRONZE_ACS)
+        acs = (acs.select(
+                F.concat(F.lpad(F.trim(col_any(acs, "state")), 2, "0"),
+                         F.lpad(F.trim(col_any(acs, "county")), 3, "0")).alias("geoid"),
+                *[num_any(acs, c).alias(c) for c in acs_cols])
+               .where(F.length("geoid") == 5).dropDuplicates(["geoid"]))
+        counties = counties.join(acs, "geoid", "left")
+    except Exception as err:
+        print("ACS indisponible, colonnes laissees a null:", err)
+        for c in acs_cols:
+            counties = counties.withColumn(c, F.lit(None).cast("double"))
 
     save_table(counties.orderBy("geoid"), "counties")
     return counties
