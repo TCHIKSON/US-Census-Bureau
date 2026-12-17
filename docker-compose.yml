@@ -181,6 +181,9 @@ services:
   spark-history:
     <<: *spark
     hostname: spark-history
+    environment:
+      HADOOP_USER_NAME: hadoop
+      SPARK_DAEMON_MEMORY: 512m          # service d'observabilité léger, limite l'empreinte RAM
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
     ports:
       - "127.0.0.1:${SPARK_HISTORY_UI_PORT:-18080}:18080"
